@@ -144,6 +144,14 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_include_directories(qsa_prompt_attn_parity PRIVATE ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES})
     target_link_libraries(qsa_prompt_attn_parity PRIVATE strata_kernels CUDA::cudart)
   endif()
+  # fork: TurboQuant KV codec (kv_turbo.hpp): table checksums, rotation bitwise, per-tier append vs host quantizer /
+  # Viterbi oracle, gather decode, rotation dot invariance (GPU, synthetic, no model)
+  if(STRATA_BUILD_TESTS AND STRATA_ENABLE_CUDA)
+    add_executable(kv_turbo_parity src/kernels/kv_turbo_parity.cpp)
+    target_include_directories(kv_turbo_parity PRIVATE ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES})
+    target_link_libraries(kv_turbo_parity PRIVATE strata_kernels CUDA::cudart)
+    add_test(NAME kv_turbo_parity COMMAND kv_turbo_parity)
+  endif()
   # PR #3943: STRATA_PATTN_SM60's score and value kernels against the decode kernels' output (the Daily's chunk kernel and
   # the merge), bitwise, on random int8 K/V (GPU, synthetic, no model).  Only in the experimental sm_60 build; it skips
   # (77) on a build without the kernels.
