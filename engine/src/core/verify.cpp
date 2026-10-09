@@ -139,6 +139,7 @@ bool batch_wide_commit_groups_enabled() {
 #include "strata/kernels/gr.hpp"
 #include "strata/kernels/kv_q4.hpp"
 #include "strata/kernels/kv_q8.hpp"
+#include "strata/kernels/kv_turbo.hpp"
 #include "strata/kernels/native_mmvq.hpp"
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_USE_SYCL)
 #include "strata/kernels/dense_i8_tc.hpp"
@@ -3611,6 +3612,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                               df_side_[0]);
                             norm_rope_on(qcur_ + tb * NH * HD, wqn, (int) (n * NH), (int) HD, pos_ + tb * NH, df_side_[0]);
                             if (st.kv_rot) fwht256_inplace_cuda(qcur_ + tb * NH * HD, (int64_t) n * NH, df_side_[0]);
+                            if (st.kv_turbo) turbo_rotate_forward128_cuda(qcur_ + tb * NH * HD, qcur_ + tb * NH * HD, (int64_t) n * NH * 2, df_side_[0]);
                         }
                     }
                     if (!qsa_can_fuse_qkv || !qsa_qkv_fused) {
@@ -3622,6 +3624,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                           df_side_[0]);
                         norm_rope_on(qcur_ + tb * NH * HD, wqn, (int) (n * NH), (int) HD, pos_ + tb * NH, df_side_[0]);
                         if (st.kv_rot) fwht256_inplace_cuda(qcur_ + tb * NH * HD, (int64_t) n * NH, df_side_[0]);   // <Hq, Hk> = <q, k>
+                        if (st.kv_turbo) turbo_rotate_forward128_cuda(qcur_ + tb * NH * HD, qcur_ + tb * NH * HD, (int64_t) n * NH * 2, df_side_[0]);
                         if (!qsa_can_fuse_qkv) {
                             fork(1);
                             bf16_gemv_fp32_mmvf_multi(mixed_ + tb * N, N, (const uint16_t*) wiq->data, qidx_ + tb * IQ * ID,
@@ -4045,6 +4048,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                             norm_rope_s(qcur_ + tb * NH * HD, wqn, (int) (n * NH), (int) HD, pos_ + tb * NH, ns);
                         }
                         if (st.kv_rot) fwht256_inplace_cuda(qcur_ + tb * NH * HD, (int64_t) n * NH, ns);   // <Hq, Hk> = <q, k>
+                        if (st.kv_turbo) turbo_rotate_forward128_cuda(qcur_ + tb * NH * HD, qcur_ + tb * NH * HD, (int64_t) n * NH * 2, ns);
                     } else {
                         for (int t = tb; t < te; ++t) {
                             float* qc = qcur_ + t * NH * HD;
@@ -4060,6 +4064,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                 norm_rope_s(qc, wqn, (int) NH, (int) HD, pos_ + t * NH, ns);
                             }
                             if (st.kv_rot) fwht256_inplace_cuda(qc, NH, ns);   // <Hq, Hk> = <q, k>
+                            if (st.kv_turbo) turbo_rotate_forward128_cuda(qc, qc, NH * 2, ns);
                         }
                     }
                     return true;
@@ -4206,7 +4211,10 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                            kc_b, kc_b, (int) (NKV * HD), n, s, cs, mirror ? &hk : nullptr);
                         kv_append_q4_steps(st.v_q4, st.v_q4, st.page_table, step_b, kStepCount, n, vc_b, vc_b, s, cs,
                                            mirror ? &hv : nullptr);
-                    } else if (st.kv_q4)
+                    } else if (st.kv_turbo)
+                        kv_append_turbo_steps(st.k_turbo, st.v_turbo, st.page_table, step_b, kStepCount, n, kc_b,
+                                              vc_b, s, g_kv_turbo_tier, cs, &st.host);
+                    else if (st.kv_q4)
                         kv_append_q4_steps(st.k_q4, st.v_q4, st.page_table, step_b, kStepCount, n, kc_b, vc_b, s, cs,
                                            &st.host);
                     else if (st.kv_int8)
@@ -4239,7 +4247,11 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                             kv_append_q4_step(st.v_q4, st.v_q4, st.page_table, step_t, vc, vc, s, cs,
                                               mirror ? &hv : nullptr);
                         }
-                    } else if (st.kv_q4) {
+                    } else if (st.kv_turbo)
+                        // turbo rows stay per-row here: the slot_runs gate above lists the pools it batches
+                        kv_append_turbo_step(st.k_turbo, st.v_turbo, st.page_table, step_t, kc, vc, s, g_kv_turbo_tier, cs,
+                                             &st.host);
+                    else if (st.kv_q4) {
                         if (m > 1) kv_append_q4_steps(st.k_q4, st.v_q4, st.page_table, step_t, kStepCount, m, kc, vc, s, cs, &st.host);
                         else kv_append_q4_step(st.k_q4, st.v_q4, st.page_table, step_t, kc, vc, s, cs, &st.host);
                     } else if (st.kv_int8) {
@@ -4536,6 +4548,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 bool gate_quantized = false;
                 if (!qsa_gated_q8_done && !qsa_fused_gq) {
                     if (st.kv_rot || st.kv_hybrid) fwht256_inplace_cuda(attn_ + tb * NH * HD, (int64_t) n * NH, cs);   // back: H^-1 = H
+                    if (st.kv_turbo) turbo_rotate_inverse128_cuda(attn_ + tb * NH * HD, attn_ + tb * NH * HD, (int64_t) n * NH * 2, cs);
 #if defined(STRATA_Q4_OPT) && !defined(__HIPCC__) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_METAL)
                     // QIL can produce a second layout; LoRA consumers still need the FP32 buffer.
                     static const bool explicit_qil = std::getenv("STRATA_QIL") != nullptr;
