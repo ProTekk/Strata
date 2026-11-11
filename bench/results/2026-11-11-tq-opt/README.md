@@ -205,19 +205,48 @@ GPU time (was 11.2%). The tier-sized-smem + thread-utilization surgery can win a
 
 ## Session state (2026-11-11 evening)
 
-Commits on merge/v0.2.12 (LOCAL ONLY, nothing pushed): a9d7ff0c (Task 1), 7a2c80ac (Task 3);
-the Task-7 knob lift is in the working tree, uncommitted (default-off, gated, A/B neutral —
-commit or revert is Jacob's call; the probes need it live).
+Commits on merge/v0.2.12 (LOCAL ONLY, nothing pushed): a9d7ff0c (Task 1), 7a2c80ac (Task 3),
+b76d5c7a (Task 7 knob lift — Jacob: "if neutral, leave it"), b83bca3f (Task 6), d4718491
+(receipts). The daily config's vram-reserve bumped 512 -> 896 (Jacob: "bump if you want";
+the file is untracked/local).
+
+Jacob's decisions (18:22): (1) turbo4 is the only tier that matters — Task 4 shelved,
+TCQ-focused Task 9 shelved; (2) keep the DMA knob lift; (3) DS4.1 out of scope — Task 10
+skipped; (4) reserve bump approved.
 
 - DONE: Task 0 (build-parity, 284 tests), Task 1 (dead load, bitwise), Task 2 (TCQ encode
   measured), Task 3 (−72.4% TCQ encode, bitwise), Task 5 (re-A/B: parity, no default flip),
-  Task 7 (knob lifted + A/B: neutral at 250K, not adopted).
-- PENDING JACOB (clarify timed out): §5.1 TCQ tier usage (Tasks 3 done / 4 optional now),
-  §5.2 ds4 packs (Task 10 skipped until answered), §5.3 daily default flip (data says no),
-  and whether to commit the Task-7 knob lift.
-- NOT STARTED: Task 4 (priority dropped), Task 6 (decode readers — next cheap win for
-  turbo4/TCQ decode), Task 8 (rotation fusion, HIGH surgery), Task 9 (RAW staging for
-  turbo8/TCQ), Task 10 (ds4, gated), Task 11 (cleanup).
-- Environment lessons: the Hermes 4-GiB cgroup scope (above) and the daily config's
-  vram-reserve 512 overcommit (#2065; engine asks 832; probes used 896). Jacob's daily
-  serve pins its 46 GiB RAM tier fine from his own shell.
+  Task 6 (decode wide loads, −2.3% turbo4 decode ref, bitwise, needle 6/6), Task 7 (knob
+  lifted + A/B: neutral at 250K, kept default-off).
+- SHELVED (turbo4-only priority): Task 4 (TCQ smem/thread surgery), Task 9's TCQ/turbo8 RAW
+  staging, Task 10 (ds4).
+- REMAINING for turbo4: **Task 8 — rotation fusion** (the ~148 ms PP rotate slice + ~2% TG;
+  HIGH surgery, the plan says one piece at a time after the cheap wins — needs Jacob's go),
+  Task 11 (cleanup: gather-fallback tables, table unification).
+
+## Task 6 — decode-side wide loads (DONE, committed b83bca3f, turbo4 −2.3% decode ref)
+
+`load8_turbo<kTurbo8/kTurbo4>` now reads the code run as floor-aligned u32 words + one
+uniform funnel shift per word (the prompt gather's proven pattern, 1bcb6a5c), replacing the
+per-byte LDG.E.U8s; turbo4's convoluted conditional byte-select (`hi` provably always false:
+every call site passes d0 = lane*8) collapses to constant-indexed nibble extracts. TCQ
+branch untouched (turbo4-only priority). Both the default and the DAILY pre75 chunk kernels
+read K through this path. Overread discipline: ≤7 B past the run, pools carry +16 B tails.
+
+Gates (`task6/`): kv_turbo_parity 6/6; qsa_prompt_attn_parity FAILURES: 0, all 12 NEWHASHes
+bitwise identical; qsa_parity 0 failures; ctest subset 47/47; **needle 6/6** on the daily
+config (32k 3/3 at 31,634 tok, 128k 3/3 at 123,371 tok).
+
+Fused decode reference (the parity harness's old path, ctx 32768; 3 runs each side, pre
+rebuilt from HEAD via stash):
+
+| tier | pre medians | post medians | delta |
+|---|---:|---:|---:|
+| turbo4 | 34.802 / 35.075 / 35.019 → **35.019** | 34.109 / 34.211 / 34.327 → **34.211** | **−2.3%** (non-overlapping) |
+| turbo8 | 38.993 / 37.696 / 38.528 → 38.528 | 38.153 / 38.353 / 38.177 → 38.177 | −0.9% |
+| q4_0 (control) | 34.714 / 34.525 / 34.449 → 34.525 | 34.269 / 34.503 / 34.356 → 34.356 | −0.5% (drift) |
+
+Modest, exactly as the backlog predicted for turbo4 (the decode reference is a fused
+whole-head kernel; the K loads are one slice). The V-side norm staging was left alone: the
+DAILY kernel already batches 4 V loads, and the plan flags that half as TCQ/non-DAILY
+territory. Raw: `task6/ref_pre.txt`, `task6/ref_post.txt`.
