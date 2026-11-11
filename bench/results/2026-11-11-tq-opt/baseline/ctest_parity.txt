@@ -1,0 +1,19 @@
+Test project /home/jacob/strata-tq-port/build-parity
+    Start  24: qsa_prompt_attn_parity
+1/7 Test  #24: qsa_prompt_attn_parity ...........   Passed   17.32 sec
+    Start  28: qsa_merge_daily_parity_default
+2/7 Test  #28: qsa_merge_daily_parity_default ...   Passed    1.39 sec
+    Start  29: qsa_merge_daily_parity_daily
+3/7 Test  #29: qsa_merge_daily_parity_daily .....   Passed    1.28 sec
+    Start 105: qsa_parity
+4/7 Test #105: qsa_parity .......................   Passed    0.42 sec
+    Start 111: kv_stream_parity
+5/7 Test #111: kv_stream_parity .................   Passed    4.73 sec
+    Start 114: kv_q4_parity
+6/7 Test #114: kv_q4_parity .....................   Passed    0.15 sec
+    Start 115: kv_turbo_parity
+7/7 Test #115: kv_turbo_parity ..................   Passed    1.71 sec
+
+100% tests passed, 0 tests failed out of 7
+
+Total Test time (real) =  27.02 sec

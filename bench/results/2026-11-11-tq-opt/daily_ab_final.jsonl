@@ -1,0 +1,6 @@
+{"tag": "base", "round": 1, "boot_s": 66.0, "tg": [59.6, 80.1], "drafts": [[41, 25], [43, 27]], "text_sha": ["1011586760bbb409", "67889085872f9abb"], "prompt_n": 7, "hit_pct": ["57.6", "77.9", "89.0"], "daily_lines": []}
+{"tag": "daily0", "round": 1, "boot_s": 70.0, "tg": [69.2, 78.4], "drafts": [[28, 25], [38, 26]], "text_sha": ["999c5819909c9417", "67889085872f9abb"], "prompt_n": 7, "hit_pct": ["57.6", "79.2", "87.6"], "daily_lines": []}
+{"tag": "daily0", "round": 2, "boot_s": 62.0, "tg": [65.2, 78.3], "drafts": [[28, 25], [38, 26]], "text_sha": ["999c5819909c9417", "67889085872f9abb"], "prompt_n": 7, "hit_pct": ["57.6", "79.2", "87.6"], "daily_lines": []}
+{"tag": "base", "round": 2, "boot_s": 58.0, "tg": [69.5, 76.4], "drafts": [[28, 25], [38, 26]], "text_sha": ["999c5819909c9417", "67889085872f9abb"], "prompt_n": 7, "hit_pct": ["57.6", "79.2", "87.6"], "daily_lines": []}
+{"tag": "base", "round": 3, "boot_s": 70.0, "tg": [71.6, 80.4], "drafts": [[28, 25], [38, 26]], "text_sha": ["999c5819909c9417", "67889085872f9abb"], "prompt_n": 7, "hit_pct": ["57.6", "79.2", "87.6"], "daily_lines": []}
+{"tag": "daily0", "round": 3, "boot_s": 68.0, "tg": [65.7, 78.0], "drafts": [[28, 25], [38, 26]], "text_sha": ["999c5819909c9417", "67889085872f9abb"], "prompt_n": 7, "hit_pct": ["57.6", "79.2", "87.6"], "daily_lines": []}

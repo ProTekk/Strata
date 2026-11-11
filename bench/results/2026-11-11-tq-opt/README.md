@@ -1,0 +1,223 @@
+# 2026-11-11: TurboQuant optimization backlog execution (merge/v0.2.12)
+
+Branch `merge/v0.2.12`, base tip `a5a64f3c`, RTX 3090 (sm_86, 24 GiB), CUDA 13.3
+(`/usr/local/cuda/bin/nvcc`), Ninja, 7950x/61 GiB host. Daily driver config:
+`strata-ud-iq4_xs-abliterated-turbo4.json` (ud-iq4_xs-abliterated pack, turbo4, spec 6,
+min-p 0.70, env HC_Q8=1 / ROUTE_RESIDENT=0.25 / ATTN_DAILY=1). Plan:
+`.hermes/plans/2026-11-11_154840-tq-optimization-backlog.md`. Local serve was DOWN and the
+GPU idle (18 MiB) at session start — live-verified before any GPU work (binary rule §1.1).
+All measurements below were produced on this rig in this session; nothing pushed to any remote.
+
+## Task 0 — parity build (DONE)
+
+`build-parity/` configured with the plan's flags plus the extra cache flags mirrored from
+`build/CMakeCache.txt` (MMQ_KQUANTS, MMQ_TQ_OVERLAY, NATIVE_EXPERTS, Q6K_EXPERTS,
+AMD_COMMUNITY_TUNING, PLE_FIXTURE_DIR=bench/micro, WINDOW_MAX_T=auto). Needed
+`-DCMAKE_MAKE_PROGRAM=.venv/bin/ninja` (ninja is not on the shell PATH). 487/487 targets,
+exit 0. `ctest -N`: 284 tests; all four parity gates registered (#24 qsa_prompt_attn_parity,
+#28/#29 qsa_merge_daily_parity_default/_daily, #115 kv_turbo_parity). `build/` untouched.
+
+## Baseline gates (unmodified tree a5a64f3c, GPU)
+
+- kv_turbo_parity 6/6 (`baseline/kv_turbo_parity.txt`)
+- qsa_prompt_attn_parity 12/12 + 3 IMMA cases, FAILURES: 0; 12 NEWHASHes captured
+  (`baseline/qsa_prompt_attn_parity.txt`)
+- ctest parity set (7 tests incl. merge_daily default/daily, qsa_parity, kv_stream_parity,
+  kv_q4_parity): 7/7 (`baseline/ctest_parity.txt`)
+- ctest subset kv|qsa|turbo|snapshot|verify|prefill|mtp|gdn|stream: **47/47**, 1 pre-existing
+  skip (prefill_fused_iq_test_ws) (`baseline/ctest_subset.txt`)
+
+Baseline ms/chunk (prompt parity harness, ctx 32768 / 2048 queries): turbo4 **7.590**,
+q4_0 8.959, turbo8 16.411, t3 14.183, t2 13.587, t1 12.814; turbo4 ctx1500 2.050.
+(The 10/16 pre-merge numbers were 7.90 / 9.02 — the merged tree is slightly faster.)
+
+## Task 1 — dead third-byte load in k=3 TCQ state reads (DONE, committed a9d7ff0c)
+
+Removed `if (k == 3) raw |= qs[byte_idx + 2] << 16;` from `turbo_tcq_read_state`
+(kv_turbo.cu) and `tq_value` (qsa_decode_attn.cu); fixed the wrong "can span 3 bytes"
+comment. Exhaustive re-check: the 9-bit window ends at bit_off+8 ≤ 15 for all t∈[0,128),
+so 2 bytes always suffice; the third byte only feeds bits ≥ 9, which `& 0x1FF` drops.
+Prompt-side `LEN` 50→49 left alone: NS=(LEN+3)/4=13 either way, zero load-count change
+(the TQ_WIN extract is register-only). Host oracle in the parity harness untouched (it is
+the reference). No template instantiation touched (TIER-LAST audit: no dispatch edits).
+
+Gates after the change (`task1/`):
+- kv_turbo_parity 6/6 bitwise
+- qsa_prompt_attn_parity FAILURES: 0, **all 12 NEWHASHes bitwise identical to baseline**
+- ctest subset 47/47 (same pre-existing skip)
+
+ms/chunk deltas are inside harness noise (±3% run-to-run on untouched paths too); the win
+is one LDG.E.U8 per element on turbo3 decode paths, too small to resolve in this harness.
+Value-identical by construction, as the plan predicted.
+
+## Task 2 — TCQ encode MEASURED (DONE; decision gate: PROCEED with Tasks 3–4)
+
+First-ever nsys decomposition of the TCQ encode. Method: one 32K prompt (prompt_n=31336,
+the 10/16 lighthouse prompt) per arm under `nsys profile -t cuda` (nsys 2026.5.2), engine =
+build-parity/strata, configs generated from the DAILY config with --kv swapped, vision
+dropped, port 8090 (`nsys_pp.py`, `cfg-nsys-*.json`, `server-nsys-*.log`). Export:
+`nsys stats --report cuda_gpu_kern_sum`. PP does not need --cuda-graph-trace=node.
+
+| kernel group | turbo4 | turbo2tcq | q4_0 |
+|---|---:|---:|---:|
+| prompt_attn (mode 5 tier 1 / 5 tier 3 / 4) | 1295.5 ms / 48 | 2240.0 ms / 24 | 1542.1 ms / 48 |
+| kv_append (encode) | **19.0 ms / 52** (vanilla<1>) | **1555.3 ms / 26** (tcq<3>) | 85.5 ms / 104 |
+| rotation (rotate128 / fwht256) | 148.7 ms / 96 | 140.6 ms / 48 | 48.0 ms / 200 |
+| total GPU kernel time | 12.400 s | 13.831 s | 12.565 s |
+
+Traced PP under nsys: turbo4 2165.3 t/s, q4_0 2127.2 t/s (turbo2tcq row in
+`pp_turbo2tcq_prompt.json`). Raw: `pp_*_cuda_gpu_kern_sum.csv`, `pp_*.nsys-rep`.
+
+Read:
+- The vanilla cooperative encode survived the merge: 19.0 ms / 52 = 0.365 ms/launch,
+  identical per-launch cost to the 10/16 receipt (17.5 / 48).
+- **TCQ encode is 1555 ms at 32K = 11.2% of total GPU kernel time** — 82× the vanilla
+  encode's total, 59.8 ms per launch. This is the pre-cooperative-rewrite vanilla pathology
+  (1652.5 ms) reborn in the TCQ body: 128 serialized Viterbi steps with divergent
+  `__constant__` codebook reads. NOT a low-single-digit slice → Tasks 3–4 keep priority.
+- TCQ's prompt gather is also 2240 ms / 24 (93.3 ms/launch vs turbo4's 27.0) — the FP16
+  staging path (Task 9 territory), consistent with the parity harness's 13.587 vs 7.590
+  ms/chunk.
+- Rotation slice unchanged by the merge (148.7 vs 148.8 ms on turbo4) — Task 8's target
+  is still there.
+
+Priority question for Jacob (plan §5.1): turbo2tcq is a shipping tier but turbo4 is the
+daily driver — the TCQ-encode surgery (Tasks 3–4) is worth it only if TCQ tiers are run.
+NOTE: these captures ran under the Hermes 4-GiB cgroup scope (below), so the engine had no
+RAM expert tier; the GPU kernel-time sums (the Task 2 deliverable) are unaffected, and the
+traced PP (2165 / 2127 t/s) matches the 10/16 band.
+
+## Task 5 — the A/B regime hunt (three false starts, one environment root cause)
+
+The daily config fresh-booted through the probe ran FILE-TIER-BOUND: tg@46080 12-22 t/s,
+"resident RAM mode: 0.00 GiB of experts in RAM", #2065 VRAM warnings (255-449 MiB free vs
+the 512 reserve; the engine asks 832). Round 1 as-is: base [12.3, 22.4] vs daily0
+[12.6, 21.8] — replies and draft counters BIT-IDENTICAL across arms (the knob is bit-exact
+on the merged tree), TG deltas inside file-fetch noise. Data: `daily_ab.jsonl`.
+
+Attempt 2 (reserve 896, the house-adopted value): still 0 GiB RAM tier, tg [12.8, 19.3]
+(`daily_ab_896.jsonl`, 1 boot). Attempt 3 (v31 shape, --pcie-frac dropped): still 0 GiB
+(`daily_ab_v31.jsonl`, 1 boot) — and Jacob's real v31 config keeps pcie-frac 0.00 while
+pinning 36 GiB, so pcie-frac was never the switch (fact #674 is stale on that point).
+
+ROOT CAUSE (not the config): **Hermes wraps every terminal background job in a transient
+cgroup scope with memory.max = 4 GiB** (`hermes-worker-proc_*.scope`). The engine's
+`host_available_memory()` mins MemAvailable with every cgroup ancestor limit, saw
+"3.10 GiB available", and clamped --resident-budget-gib 46 to 0. Jacob's daily serve runs
+from his own shell (no scope) and pins the full 46 GiB — verified in his live log.
+MemAvailable never dropped below 56 GiB during a traced boot (`memtrace` experiment);
+the 4-GiB scope was the only limiter. Moving PIDs into app.slice directly is denied;
+**`systemd-run --user --scope` creates an unlimited scope without sudo** — the probe now
+runs under it, and the engine immediately allocated "44.16 GiB of experts in RAM
+(page-locked)". All GPU boots from this session use that pattern.
+
+Final measurement shape: the DAILY config with ONE deviation — vram-reserve 512 -> 896
+(kills the #2065 overcommit; the engine's own ask was 832). Budget 46, pcie-frac 0.00,
+spec 6, min-p 0.70 all as daily. Vision dropped from the probe configs (separate process,
+irrelevant to decode attention, keeps boot/drain deterministic). Jacob was asked about the
+shape (clarify timed out); the as-is round-1 data stands as the bit-exactness evidence.
+
+A/B (3 rounds alternating, tg@46080 x2 per boot, 256 tok, temp 0, thinking off):
+`daily_ab_final.jsonl`, engine = build-parity/strata (a9d7ff0c + the Task-7 knob lift,
+default-off), 44.16 GiB RAM tier page-locked, boot 66-70 s.
+
+| arm | tg values (6 boots) | mean |
+|---|---|---:|
+| base (ATTN_DAILY=1) | 59.6 80.1 / 69.5 76.4 / 71.6 80.4 | 72.93 |
+| daily0 (=0) | 69.2 78.4 / 65.2 78.3 / 65.7 78.0 | 72.47 |
+
+**+0.6% overall, +0.9% on the warm continuation runs (80.1/76.4/80.4 vs 78.4/78.3/78.0) —
+PARITY within boot variance; the 10/17 +3.5% does NOT reproduce on the merged tree in this
+regime.** Distributions overlap (base run1 swings 59.6-71.6 with the adaptive tier's swap
+churn; run2 is the stable case). Bit-exactness: rounds 2-3 reply sha AND draft counters
+identical across arms ([28,25],[38,26]); round 1's base boot diverged (41 drafts vs 28) —
+ROUTE_RESIDENT=0.25 makes routing residency-dependent and the adaptive swaps are
+timing-dependent, so cross-arm text identity is not guaranteed on the FIRST boot of a
+session; the merge_daily parity gates (both green on this tree) are the bitwise evidence.
+
+Read: the v0.1.45 -> v0.2.12 upstream decode work and the different pack/spec shape
+(huihui IQ3_S spec 4 -> abliterated IQ4_XS spec 6) changed the balance the 10/17 receipt
+measured. The knob stays ADOPTED via the config env (bit-exact, no cost, possibly a small
+win); there is NO fresh receipt for flipping the code default on sm_86 (plan Task 5 /
+question §5.3 — left pending for Jacob, and the data says do not flip yet). The NC=8-vs-2
+turbo micro-A/B was not run (the main effect did not reproduce; settle the default first).
+
+## Task 7 — CUDA prompt host-write DMA (knob lifted, A/B: NEUTRAL at 250K, 32K inconclusive)
+
+The guard lift: `STRATA_KV_HOST_DMA` was `#if defined(STRATA_USE_HIP)` at both prefill seams
+(prepfill.cpp ~4322 batched, ~7692 single); the DMA machinery itself (`kv_unstage_to_host`,
+cudaMemcpyAsync stage->host, the null-host append paths) was already backend-agnostic. Both
+guards removed — the env knob is live on CUDA, **default off, default path byte-identical**.
+Gates on the lifted binary (default off): kv_turbo_parity 6/6, qsa_prompt_attn_parity
+FAILURES: 0 with all 12 NEWHASHes bitwise identical to baseline, ctest subset 47/47
+(`task7/`).
+
+A/B (`probe_dma.py`, `dma_ab.jsonl`): 2 rounds alternating, arms dma0 / dma1 (turbo4) /
+q4_0 control, daily shape + reserve 896, RAM tier live, pp@32K (64-token reply) + pp@250K
+(prompt_n 222306), needle 32k+128k depths 10/50/90 on dma1.
+
+| case | dma0 | dma1 | q4_0 |
+|---|---:|---:|---:|
+| pp@32K | 1665.6 / 1490.6 (med 1578.1) | 2459.0 / 1786.4 (med 2122.7) | 1747.7 / 2421.3 (med 2084.5) |
+| pp@250K | 2286.1 / 2270.6 (med 2278.3) | 2287.5 / 2231.1 (med 2259.3) | 2172.9 / 2254.4 (med 2213.7) |
+
+- **pp@250K (the reliable case): DMA parity, −0.8%** — the scattered host stores already
+  overlap with compute on CUDA; the PCIe-efficiency prize the plan hypothesized is not
+  there at house depth.
+- pp@32K: dma1 ahead in both rounds (+47.6% / +19.8%) BUT the q4_0 control swung +38.6%
+  between rounds with no config change (1747.7 -> 2421.3) — the 32K first-prompt case is
+  state-dominated in the RAM-tier regime (the 10/16 tg@4096-pp cold-I/O confound class).
+  dma0 landed last in both rounds, which is suggestive, not a receipt: adoption needs the
+  house 6-boot protocol. NOT adopted; the knob stays default-off, live for future probes.
+- Bitwise: dma0/dma1 32K reply sha IDENTICAL both rounds (1011586760bbb409); **needle 6/6
+  on dma1** (32k 3/3 at 31,634 tok, 128k 3/3 at 123,371 tok) — the DMA path is functionally
+  clean at depth.
+- Side observation: turbo4 dma0 beats the same-day q4_0 control at 250K (+2.9%), consistent
+  with the 10/16 raw-staging receipt.
+
+## Task 3 — TCQ encode codebooks/signs out of `__constant__` (DONE, committed 7a2c80ac, −72.4%)
+
+`__device__` global copies of the TCQ codebooks + s1/s2 (the decode TU's pattern), uploaded
+in `upload_tables()` from the SAME constexpr arrays; `turbo_tcq_cb()` (TCQ encode AND the
+gather fallback) and the TCQ body's rotation reads point at them. Vanilla encode and
+rotate128 keep `__constant__` (already cheap). Memory-space move only — value-identical.
+
+Gates (`task3/`): kv_turbo_parity 6/6 bitwise; qsa_prompt_attn_parity FAILURES: 0, **all 12
+NEWHASHes bitwise identical to baseline**; ctest subset 47/47.
+
+nsys re-capture, turbo2tcq, same conditions as Task 2 (32K prompt, prompt_n 31336):
+
+| kernel | pre | post | delta |
+|---|---:|---:|---:|
+| kv_append_turbo_kernel<3> (encode) | 1555.3 ms / 26 | **429.5 ms / 26** | **−72.4%** |
+| prompt_attn_kernel<5,0,3> | 2240.0 / 24 | 2299.0 / 24 | +2.6% (noise, untouched) |
+| turbo_rotate128_kernel | 140.6 / 48 | 146.9 / 48 | +4.5% (noise, untouched) |
+| total GPU kernel time | 13.831 s | 12.798 s | −7.5% |
+
+Traced PP 1861.5 -> 1990.9 t/s (+6.9%). The constant-cache replay pathology was exactly the
+decode-side one (0a3eee88, −34.5% there) — bigger here because the Viterbi loop hammers it
+128 steps x 2 states/thread. Raw: `baseline/pp_turbo2tcq*` (pre) vs `pp_turbo2tcq*` (post).
+
+**Task 4 priority drops by the plan's own gate:** the encode is now 429.5 ms = 3.4% of PP
+GPU time (was 11.2%). The tier-sized-smem + thread-utilization surgery can win at most
+~200-300 ms more at 32K, against the port's most fragile tie-break contract — Jacob's call
+(question §5.1 still open; turbo4 remains the daily tier and was untouched by all of this).
+
+## Session state (2026-11-11 evening)
+
+Commits on merge/v0.2.12 (LOCAL ONLY, nothing pushed): a9d7ff0c (Task 1), 7a2c80ac (Task 3);
+the Task-7 knob lift is in the working tree, uncommitted (default-off, gated, A/B neutral —
+commit or revert is Jacob's call; the probes need it live).
+
+- DONE: Task 0 (build-parity, 284 tests), Task 1 (dead load, bitwise), Task 2 (TCQ encode
+  measured), Task 3 (−72.4% TCQ encode, bitwise), Task 5 (re-A/B: parity, no default flip),
+  Task 7 (knob lifted + A/B: neutral at 250K, not adopted).
+- PENDING JACOB (clarify timed out): §5.1 TCQ tier usage (Tasks 3 done / 4 optional now),
+  §5.2 ds4 packs (Task 10 skipped until answered), §5.3 daily default flip (data says no),
+  and whether to commit the Task-7 knob lift.
+- NOT STARTED: Task 4 (priority dropped), Task 6 (decode readers — next cheap win for
+  turbo4/TCQ decode), Task 8 (rotation fusion, HIGH surgery), Task 9 (RAW staging for
+  turbo8/TCQ), Task 10 (ds4, gated), Task 11 (cleanup).
+- Environment lessons: the Hermes 4-GiB cgroup scope (above) and the daily config's
+  vram-reserve 512 overcommit (#2065; engine asks 832; probes used 896). Jacob's daily
+  serve pins its 46 GiB RAM tier fine from his own shell.

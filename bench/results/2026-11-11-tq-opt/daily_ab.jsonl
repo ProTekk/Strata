@@ -1,0 +1,3 @@
+{"tag": "base", "round": 1, "boot_s": 18.1, "tg": [12.3, 22.4], "drafts": [[34, 27], [32, 26]], "text_sha": ["999c5819909c9417", "999c5819909c9417"], "prompt_n": 7, "hit_pct": [], "daily_lines": []}
+{"tag": "daily0", "round": 1, "boot_s": 18.1, "tg": [12.6, 21.8], "drafts": [[34, 27], [32, 26]], "text_sha": ["999c5819909c9417", "999c5819909c9417"], "prompt_n": 7, "hit_pct": [], "daily_lines": []}
+{"tag": "daily0", "round": 2, "boot_s": 18.0, "tg": [9.5, 22.1], "drafts": [[34, 27], [32, 26]], "text_sha": ["999c5819909c9417", "999c5819909c9417"], "prompt_n": 7, "hit_pct": [], "daily_lines": []}
