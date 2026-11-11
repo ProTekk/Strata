@@ -53,6 +53,21 @@ __constant__ float c_turbo2_tcq_cb_v[256] = {0};
 __constant__ float c_turbo1_tcq_cb[256] = {0};
 __constant__ float c_turbo1_tcq_cb_v[256] = {0};
 
+// The TCQ encode's materialization of the SAME constexpr arrays, as __device__ globals (the decode TU's
+// pattern, qsa_decode_attn.cu): the Viterbi cost loop reads cb[s] with s = sid + 256*i - 32 unique addresses
+// per warp, and a __constant__ read serializes one replay per unique address, x128 steps x2 states/thread.
+// The recon read and the gather fallback's codebook reads are data-divergent the same way. Global reads take
+// the divergent indices in L1; the values are identical, so every output is bitwise unchanged. The vanilla
+// encode and the rotate128 kernel keep the __constant__ copies (already cheap; 19 ms per 32K prompt).
+__device__ float d_turbo_s1[128] = {0};
+__device__ float d_turbo_s2[128] = {0};
+__device__ float d_turbo3_tcq_cb[512] = {0};
+__device__ float d_turbo3_tcq_cb_v[512] = {0};
+__device__ float d_turbo2_tcq_cb[256] = {0};
+__device__ float d_turbo2_tcq_cb_v[256] = {0};
+__device__ float d_turbo1_tcq_cb[256] = {0};
+__device__ float d_turbo1_tcq_cb_v[256] = {0};
+
 void upload_tables() {
     static bool done = false;
     if (done) return;
@@ -67,6 +82,14 @@ void upload_tables() {
     cudaMemcpyToSymbol(c_turbo2_tcq_cb_v, kTurbo2TcqCodebookV, sizeof(kTurbo2TcqCodebookV));
     cudaMemcpyToSymbol(c_turbo1_tcq_cb, kTurbo1TcqCodebook, sizeof(kTurbo1TcqCodebook));
     cudaMemcpyToSymbol(c_turbo1_tcq_cb_v, kTurbo1TcqCodebookV, sizeof(kTurbo1TcqCodebookV));
+    cudaMemcpyToSymbol(d_turbo_s1, kTurboWhtS1, sizeof(kTurboWhtS1));
+    cudaMemcpyToSymbol(d_turbo_s2, kTurboWhtS2, sizeof(kTurboWhtS2));
+    cudaMemcpyToSymbol(d_turbo3_tcq_cb, kTurbo3TcqCodebook, sizeof(kTurbo3TcqCodebook));
+    cudaMemcpyToSymbol(d_turbo3_tcq_cb_v, kTurbo3TcqCodebookV, sizeof(kTurbo3TcqCodebookV));
+    cudaMemcpyToSymbol(d_turbo2_tcq_cb, kTurbo2TcqCodebook, sizeof(kTurbo2TcqCodebook));
+    cudaMemcpyToSymbol(d_turbo2_tcq_cb_v, kTurbo2TcqCodebookV, sizeof(kTurbo2TcqCodebookV));
+    cudaMemcpyToSymbol(d_turbo1_tcq_cb, kTurbo1TcqCodebook, sizeof(kTurbo1TcqCodebook));
+    cudaMemcpyToSymbol(d_turbo1_tcq_cb_v, kTurbo1TcqCodebookV, sizeof(kTurbo1TcqCodebookV));
     check("table upload");
     done = true;
 }
@@ -133,9 +156,9 @@ __device__ __forceinline__ int turbo_tcq_read_state(const uint8_t* qs, int t, in
 }
 
 __device__ __forceinline__ const float* turbo_tcq_cb(int tier, int is_v) {
-    if (tier == kTurbo3Tcq) return is_v ? c_turbo3_tcq_cb_v : c_turbo3_tcq_cb;
-    if (tier == kTurbo2Tcq) return is_v ? c_turbo2_tcq_cb_v : c_turbo2_tcq_cb;
-    return is_v ? c_turbo1_tcq_cb_v : c_turbo1_tcq_cb;
+    if (tier == kTurbo3Tcq) return is_v ? d_turbo3_tcq_cb_v : d_turbo3_tcq_cb;
+    if (tier == kTurbo2Tcq) return is_v ? d_turbo2_tcq_cb_v : d_turbo2_tcq_cb;
+    return is_v ? d_turbo1_tcq_cb_v : d_turbo1_tcq_cb;
 }
 
 __device__ __forceinline__ float turbo_tcq_decode_alpha(int tier, int is_v) {
@@ -437,7 +460,7 @@ __global__ void __launch_bounds__(256) kv_append_turbo_kernel(
 
     // Forward rotation (warp-shuffle form; same stage sequence as the register form -> bitwise equal).
     if (sid < 128) {
-        float v = x[sid] * c_turbo_s1[sid];
+        float v = x[sid] * d_turbo_s1[sid];
         const int lane = sid & 31;
 #pragma unroll
         for (int hh = 1; hh < 32; hh <<= 1) {
@@ -458,7 +481,7 @@ __global__ void __launch_bounds__(256) kv_append_turbo_kernel(
         x[sid] = a + b; x[sid + 64] = a - b;
     }
     __syncthreads();
-    if (sid < 128) x[sid] *= kInvSqrt128 * c_turbo_s2[sid];
+    if (sid < 128) x[sid] *= kInvSqrt128 * d_turbo_s2[sid];
     __syncthreads();
 
     // Viterbi forward pass.
