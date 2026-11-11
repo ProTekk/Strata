@@ -1,0 +1,12 @@
+q4_0 34.714
+turbo8 38.993
+turbo4 34.802
+--- run 1 done
+q4_0 34.525
+turbo8 37.696
+turbo4 35.075
+--- run 2 done
+q4_0 34.449
+turbo8 38.528
+turbo4 35.019
+--- run 3 done
