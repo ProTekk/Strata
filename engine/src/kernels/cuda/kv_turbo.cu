@@ -126,9 +126,9 @@ __device__ __forceinline__ int turbo_tcq_read_state(const uint8_t* qs, int t, in
     const int bit_pos = t * k;
     const int byte_idx = bit_pos >> 3;
     const int bit_off = bit_pos & 7;
-    // 9 bits at bit_off up to 7 can span 3 bytes; 8 bits span at most 2.
+    // The 9-bit window ends at bit_off + 8 <= 15 for every t (bit_off = 3t & 7), so it always fits
+    // in 2 bytes; a third byte would only contribute bits >= 9 after the shift, which the mask drops.
     uint32_t raw = (uint32_t) qs[byte_idx] | ((uint32_t) qs[byte_idx + 1] << 8);
-    if (k == 3) raw |= (uint32_t) qs[byte_idx + 2] << 16;
     return (int) ((raw >> bit_off) & ((1u << (k == 3 ? 9 : 8)) - 1u));
 }
 
