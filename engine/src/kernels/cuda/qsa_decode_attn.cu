@@ -138,8 +138,8 @@ __device__ __forceinline__ float tq_value(const QsaAttnPools& p, bool value, lon
     const int k = tier == kTurbo3Tcq ? 3 : (tier == kTurbo2Tcq ? 2 : 1);
     const int bit_pos = t * k;   // the (L-k)-bit init prefix cancels against the state window (kv_turbo.cu)
     const int byte_idx = bit_pos >> 3, bit_off = bit_pos & 7;
+    // 2 bytes always hold the state window: it ends at bit_off + 8 <= 15 (kv_turbo.cu's reader).
     uint32_t raw = (uint32_t) qs[byte_idx] | ((uint32_t) qs[byte_idx + 1] << 8);
-    if (k == 3) raw |= (uint32_t) qs[byte_idx + 2] << 16;
     const int state = (int) ((raw >> bit_off) & ((1u << (k == 3 ? 9 : 8)) - 1u));
     const float cbv = tier == kTurbo3Tcq ? (value ? d_tq3_cb_v[state] : d_tq3_cb[state])
                     : tier == kTurbo2Tcq ? (value ? d_tq2_cb_v[state] : d_tq2_cb[state])
