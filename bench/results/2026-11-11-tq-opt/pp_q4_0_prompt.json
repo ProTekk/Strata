@@ -1,0 +1,8 @@
+{
+ "arm": "q4_0",
+ "cfg": "/home/jacob/strata-tq-port/bench/results/2026-11-11-tq-opt/cfg-nsys-q4_0.json",
+ "boot_s": 66.0,
+ "prompt_n": 31336,
+ "pp": 2127.2,
+ "prompt_ms": 14731.3
+}

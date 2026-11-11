@@ -1,0 +1,131 @@
+Time (%),Total Time (ns),Instances,Avg (ns),Med (ns),Min (ns),Max (ns),StdDev (ns),Name
+16.2,2239954270,24,93331427.9,93332756.5,91297167,94834950,1004871.3,"void strata::kernels::<unnamed>::prompt_attn_kernel<(int)5, (bool)0, (int)3>(const float *, strata::kernels::QsaAttnPools, const int *, const int *, int, int, float, float *, int)"
+13.7,1899489772,1299,1462270.8,129858.0,121537,14997033,3322539.4,void cutlass::Kernel2<cutlass_80_tensorop_s16816gemm_f16_128x256_32x3_tn_align8>(T1::Params)
+11.2,1555262056,26,59817771.4,60038031.5,56103689,64095868,3035457.0,"void strata::kernels::<unnamed>::kv_append_turbo_kernel<(int)3>(const float *, const float *, const int *, int, int, long, const int *, int, int, int, strata::kernels::KvHostPools, strata::kernels::KvHostPools, strata::kernels::KvHostPools)"
+9.3,1284671102,2807,457666.9,185539.0,76929,7578085,1208355.4,void cutlass::Kernel2<cutlass_80_tensorop_s16816gemm_f16_256x128_32x3_tn_align8>(T1::Params)
+4.7,650448148,188,3459830.6,3487375.5,3263661,3726195,161909.8,"strata::prefill::<unnamed>::gr_write_norm_rs_kernel(float *, const float *, const float *, long, const float *, float, float *, unsigned short *, unsigned short *, long, int)"
+3.9,545702268,576,947399.8,984733.5,305348,1060015,164367.5,"void strata::prefill::<unnamed>::gdn_tc_scan_kernel<(bool)1, (bool)1, (int)3, (int)1>(float *, const float *, const unsigned short *, const float *, const float4 *, const unsigned short *, const unsigned short *, float *, long, int, long, const float *, const float *, float, unsigned short *, long)"
+3.3,457372836,278,1645226.0,2122446.0,187010,2394208,787698.5,void cutlass::Kernel2<cutlass_80_tensorop_s16816gemm_bf16_128x256_32x3_tn_align8>(T1::Params)
+3.0,409111931,23936,17091.9,17664.0,14592,20160,1117.7,"strata::kernels::<unnamed>::dequant_gu_kernel(int, const void *, const void *, long, __half *, const float *)"
+2.7,372355101,3874,96116.4,72833.0,49825,1032303,70261.6,ampere_s1688gemm_fp16_128x128_ldg8_stages_32x1_tn
+2.7,367190498,196,1873420.9,1925178.0,1760473,2996424,129807.9,ampere_s16816gemm_bf16_256x128_ldg8_stages_32x3_tn
+2.6,355927691,194,1834678.8,1818745.0,1671416,1920954,84552.0,"strata::prefill::<unnamed>::gr_mix_r_kernel(const float *, const float *, const float *, const float *, float *, unsigned short *, long, unsigned short *, unsigned short *)"
+1.6,223957587,624,358906.4,317028.0,64641,1239921,180457.8,"void mul_mat_q<(ggml_type)20, (int)128, (bool)0>(const char *, const int *, const int *, const int *, float *, float *, const float *, uint3, int, int, int, int, int, uint3, uint3, int, int, int, uint3, uint3, int, int, int, uint3)"
+1.6,216442088,96,2254605.1,2246846.5,2114430,2385889,102972.8,"strata::prefill::<unnamed>::moe_combine4_kernel(const float *, const int *, const float *, const float4 *, const float *, float4 *, long, const float *)"
+1.5,204009309,23936,8523.1,8512.0,7904,9280,133.3,"void strata::kernels::<unnamed>::dequant_flat_kernel<__half>(int, const void *, T1 *, const float *)"
+1.5,201626754,374,539109.0,478006.5,186979,1389875,240831.8,"void mul_mat_q<(ggml_type)18, (int)128, (bool)0>(const char *, const int *, const int *, const int *, float *, float *, const float *, uint3, int, int, int, int, int, uint3, uint3, int, int, int, uint3, uint3, int, int, int, uint3)"
+1.3,174586368,861,202771.6,147554.0,85826,304260,80480.2,void cutlass::Kernel2<cutlass_80_tensorop_s16816gemm_f16_128x128_32x5_tn_align8>(T1::Params)
+1.3,174184755,350,497670.7,545063.5,257316,786507,186223.5,ampere_s1688gemm_fp16_128x128_ldg8_tn
+1.2,162378620,1476,110012.6,104001.0,14369,198754,53990.3,"strata::kernels::<unnamed>::block_scores_tc_kernel(const float *, const float *, const int *, long, long, long, float *)"
+1.0,140555602,48,2928241.7,2918568.0,2768070,3087721,125459.2,"strata::kernels::<unnamed>::turbo_rotate128_kernel(const float *, float *, long, int)"
+1.0,140029777,3666,38196.9,48065.0,14593,100258,25930.4,ampere_s16816gemm_fp16_128x64_ldg8_stages_32x6_tn
+1.0,139136454,1372,101411.4,108673.0,50753,1168912,97841.6,ampere_s16816gemm_fp16_256x128_ldg8_stages_32x3_tn
+0.9,125489088,66,1901349.8,1901226.0,1810265,1995546,87417.4,"strata::prefill::<unnamed>::gather_rows16_kernel(const unsigned short *, const int *, unsigned short *, long, long)"
+0.9,121720207,8411,14471.5,15904.0,8032,27648,3349.1,void cutlass::Kernel2<cutlass_80_tensorop_s16816gemm_f16_64x64_32x6_tn_align8>(T1::Params)
+0.9,121193860,72,1683248.1,1684567.0,1601974,1766040,78306.7,"strata::prefill::<unnamed>::gdn_conv_w_kernel(const float *, const float *, const float *, float *, long, float)"
+0.7,101460901,23936,4238.8,1888.0,1248,127490,6970.7,"strata::prefill::<unnamed>::swiglu_il_kernel(const float *, unsigned short *, long)"
+0.7,92955458,210,442645.0,392437.5,173442,973709,190161.1,"void mul_mat_q<(ggml_type)23, (int)128, (bool)0>(const char *, const int *, const int *, const int *, float *, float *, const float *, uint3, int, int, int, int, int, uint3, uint3, int, int, int, uint3, uint3, int, int, int, uint3)"
+0.6,88967939,113,787326.9,738506.0,272323,1822425,287730.8,"void mul_mat_q<(ggml_type)22, (int)128, (bool)0>(const char *, const int *, const int *, const int *, float *, float *, const float *, uint3, int, int, int, int, int, uint3, uint3, int, int, int, uint3, uint3, int, int, int, uint3)"
+0.6,77619785,2270,34193.7,29344.0,26464,61345,11100.7,void cutlass::Kernel2<cutlass_80_tensorop_s16816gemm_f16_128x128_32x4_tn_align8>(T1::Params)
+0.5,72426539,624,116068.2,115969.5,65665,136322,10574.2,"void strata::kernels::<unnamed>::block_topk_wide_kernel<(bool)0>(const float *, const int *, long, long, int *)"
+0.5,69674065,576,120961.9,126082.0,40608,129346,20565.1,"strata::prefill::<unnamed>::gdn_tc_prep_kernel(const float *, const float *, const float *, unsigned short *, float *, float4 *, unsigned short *, unsigned short *, long, long)"
+0.5,67517648,2691,25090.2,17312.0,4608,106337,23144.1,"strata::prefill::mmq::<unnamed>::copy16_group_kernel(strata::prefill::mmq::<unnamed>::GroupArgs, int, int, long, long, long, uint4 *, uint4 *, uint4 *)"
+0.4,59471358,2119,28065.8,28064.0,26112,29888,433.0,ampere_s16816gemm_fp16_64x64_sliced1x2_ldg8_stages_64x6_tn
+0.4,55225329,1174,47040.3,54177.0,26528,98561,18720.0,ampere_s16816gemm_fp16_128x128_ldg8_stages_32x5_tn
+0.4,52664730,525,100313.8,99426.0,95489,107009,2875.0,ampere_s1688gemm_fp16_256x64_ldg8_stages_32x1_tn
+0.3,46785149,3598,13003.1,13857.0,8928,31297,3926.2,ampere_s16816gemm_fp16_64x64_ldg8_stages_64x5_tn
+0.3,46124525,96,480463.8,479590.5,473894,492870,3969.3,void cutlass::Kernel2<cutlass_80_tensorop_s16816gemm_bf16_64x128_64x3_tn_align2>(T1::Params)
+0.3,44849253,732,61269.5,56593.0,1440,193762,34326.0,"strata::prefill::mmq::<unnamed>::swiglu_kernel(const float *, float *, long, long, bool)"
+0.3,40134930,5351,7500.5,7489.0,6848,8096,154.9,void cutlass::Kernel2<cutlass_80_wmma_tensorop_s161616gemm_f16_32x32_128x2_tn_align8>(T1::Params)
+0.3,39698465,72,551367.6,208515.0,115202,1386803,551536.5,"void strata::prefill::<unnamed>::rms_rope_rows_kernel<(bool)0>(const float *, long, long, float *, long, const float *, long, long, float, long, float, float, float, float, float, float, const int *, strata::kernels::RopeTab)"
+0.3,38628907,60,643815.1,644712.5,612264,688553,17636.7,ampere_s1688gemm_bf16_128x128_ldg8_tn
+0.3,36270454,96,377817.2,377157.0,372774,393062,3831.7,void cutlass::Kernel2<cutlass_80_tensorop_s16816gemm_bf16_64x64_64x6_tn_align2>(T1::Params)
+0.3,34951701,3563,9809.6,9824.0,9088,10560,171.9,ampere_s16816gemm_fp16_64x64_sliced1x2_ldg8_stages_64x5_tn
+0.2,32782076,660,49669.8,49665.0,47009,51297,646.9,ampere_s16816gemm_fp16_64x128_ldg8_stages_32x6_tn
+0.2,32546642,852,38200.3,39184.5,1408,68289,15757.1,"strata::kernels::<unnamed>::block_topk_kernel(const float *, const int *, long, long, int *)"
+0.2,31533357,73,431963.8,416773.0,142626,1037294,167783.5,"void mul_mat_q<(ggml_type)42, (int)128, (bool)0>(const char *, const int *, const int *, const int *, float *, float *, const float *, uint3, int, int, int, int, int, uint3, uint3, int, int, int, uint3, uint3, int, int, int, uint3)"
+0.2,30532336,1838,16611.7,16608.0,15456,17376,245.3,void cutlass::Kernel2<cutlass_80_tensorop_s16816gemm_f16_128x64_32x6_tn_align8>(T1::Params)
+0.2,27637916,24,1151579.8,1151568.0,1098640,1204400,53249.7,"strata::prefill::<unnamed>::gate_attn_kernel(const float *, const float *, unsigned short *, long, long)"
+0.2,25788110,740,34848.8,28528.5,1536,988110,53748.1,"void quantize_mmq_q8_1<(mmq_q8_1_ds_layout)0, (bool)0>(const float *, const int *, void *, long, long, long, long, long, int, int, int)"
+0.2,24682610,30,822753.7,826859.5,764043,887085,42753.9,"void quantize_mmq_q8_1<(mmq_q8_1_ds_layout)0, (bool)1>(const float *, const int *, void *, long, long, long, long, long, int, int, int)"
+0.2,23008732,1468,15673.5,15680.0,14496,16512,261.0,ampere_s16816gemm_fp16_128x64_ldg8_stages_64x4_tn
+0.2,22451463,11155,2012.7,1824.0,1408,3552,479.6,"void cublasLt::splitKreduce_kernel<(int)32, (int)16, int, float, float, float, float, (bool)0, float, float, float, (bool)1, (bool)0, (bool)0, (bool)0>(cublasLt::cublasSplitKParams<T6>, const T4 *, const T10 *, T9 *, T5 *, const T6 *, const T6 *, const T11 *, const T4 *, T11 *, void *, long, T6 *, int *, T6 *, T6 *, const T6 *, const T6 *, const T6 *, const T6 *, const T6 *)"
+0.1,20430491,8,2553811.4,1101487.0,368197,7856109,3163869.9,"void mul_mat_q<(ggml_type)8, (int)128, (bool)0>(const char *, const int *, const int *, const int *, float *, float *, const float *, uint3, int, int, int, int, int, uint3, uint3, int, int, int, uint3, uint3, int, int, int, uint3)"
+0.1,18686814,1493,12516.3,12544.0,11936,13024,157.1,void cutlass::Kernel2<cutlass_80_wmma_tensorop_s161616gemm_f16_32x32_128x1_tn_align8>(T1::Params)
+0.1,18392167,1761,10444.2,10432.0,9824,11489,191.5,"std::enable_if<!T7, void>::type internal::gemvx::kernel<int, int, __half, float, float, float, (bool)0, (bool)1, (bool)1, (bool)0, (int)7, (bool)0, cublasGemvParamsEx<int, cublasGemvTensorStridedBatched<const __half>, cublasGemvTensorStridedBatched<const float>, cublasGemvTensorStridedBatched<float>, float>>(T13)"
+0.1,17098128,144,118737.0,118690.0,112353,124385,2138.0,ampere_s16816gemm_bf16_64x128_ldg8_stages_64x3_tn
+0.1,15441609,424,36418.9,7040.0,5216,108065,36246.8,"void strata::kernels::<unnamed>::dequant_wide_kernel<(int)14, strata::kernels::<unnamed>::H16>(const unsigned char *, long, long, unsigned int, unsigned int, long, T2 *)"
+0.1,13006097,6,2167682.8,2167198.0,2041788,2296734,123713.2,"strata::kernels::<unnamed>::rms_rep_kernel(const float *, const float *, float *)"
+0.1,11738656,96,122277.7,122162.0,115650,129570,5764.4,"strata::prefill::<unnamed>::swiglu_pair_kernel(const float *, const float *, unsigned short *, long)"
+0.1,9900520,6,1650086.7,1649015.0,1567958,1732215,83989.3,"strata::prefill::<unnamed>::gr_norm_rs_kernel(const float *, const float *, float, float *, unsigned short *, unsigned short *, long, int)"
+0.1,8235347,4,2058836.8,2050301.0,1934043,2200702,125207.2,"strata::prefill::<unnamed>::gr_write_kernel(float *, const float *, const float *, long, long)"
+0.1,8162577,384,21256.7,21184.5,19968,23328,554.5,"strata::kernels::gr_dequant_q8_0_kernel(const unsigned char *, unsigned short *, long)"
+0.1,8160974,318,25663.4,27520.5,3808,34049,6581.2,"strata::prefill::<unnamed>::copy_i32_kernel(int *, const int *, long)"
+0.1,7666858,96,79863.1,79793.0,75617,83521,2612.6,"void strata::prefill::<unnamed>::route_kernel<(int)16>(const float *, int *, float *, long)"
+0.1,7564745,194,38993.5,39504.5,35936,43329,2439.0,"strata::prefill::<unnamed>::gr_silu_kernel(const float *, unsigned short *, unsigned short *, long)"
+0.0,5867503,2,2933751.5,2933751.5,2799046,3068457,190502.3,"strata::kernels::<unnamed>::conv_residual_batch_kernel(const float *, const float *, const unsigned short *, float *, const float *, int)"
+0.0,5638639,6,939773.2,444982.0,89153,2381761,1052760.0,"strata::prefill::<unnamed>::rms_rows_kernel(float *, const float *, long, long, float)"
+0.0,5562890,48,115893.5,115953.0,113474,120450,1267.9,ampere_s16816gemm_bf16_64x64_ldg8_stages_64x5_tn
+0.0,5438922,14,388494.4,387653.5,383046,399429,4419.7,void cutlass::Kernel2<cutlass_80_tensorop_s16816gemm_f16_256x64_32x4_tn_align8>(T1::Params)
+0.0,5334790,178,29970.7,6048.0,5632,96705,27813.6,"void strata::kernels::<unnamed>::dequant_q8_0_kernel<strata::kernels::<unnamed>::H16>(const unsigned char *, long, long, long, long, T1 *)"
+0.0,4635689,48,96576.9,96562.0,95297,97858,514.4,"void gemv2T_kernel_val<int, int, __nv_bfloat16, float, float, float, (int)128, (int)16, (int)4, (int)4, (bool)0, (bool)0, cublasGemvParamsEx<int, cublasGemvTensorStridedBatched<const __nv_bfloat16>, cublasGemvTensorStridedBatched<const float>, cublasGemvTensorStridedBatched<float>, float>>(T13, T6, T6)"
+0.0,4388318,29,151321.3,158755.0,52833,212675,37590.5,"void mul_mat_q<(ggml_type)20, (int)112, (bool)0>(const char *, const int *, const int *, const int *, float *, float *, const float *, uint3, int, int, int, int, int, uint3, uint3, int, int, int, uint3, uint3, int, int, int, uint3)"
+0.0,4148953,20,207447.6,211218.5,75297,314788,54808.1,"void mul_mat_q<(ggml_type)23, (int)112, (bool)0>(const char *, const int *, const int *, const int *, float *, float *, const float *, uint3, int, int, int, int, int, uint3, uint3, int, int, int, uint3, uint3, int, int, int, uint3)"
+0.0,3508183,1476,2376.8,2464.0,1920,3104,321.3,"strata::kernels::<unnamed>::block_scores_tail_kernel(const float *, const float *, const int *, long, float *)"
+0.0,3393807,2,1696903.5,1696903.5,1617335,1776472,112526.9,"strata::kernels::<unnamed>::add_streams_broadcast_kernel(const float *, const float *, float *, long, int)"
+0.0,2888071,2,1444035.5,1444035.5,1378099,1509972,93248.3,"strata::kernels::<unnamed>::gate_kernel(const float *, const float *, float *, float)"
+0.0,2470272,9,274474.7,284836.0,178370,346404,53019.8,"void mul_mat_q<(ggml_type)18, (int)112, (bool)0>(const char *, const int *, const int *, const int *, float *, float *, const float *, uint3, int, int, int, int, int, uint3, uint3, int, int, int, uint3, uint3, int, int, int, uint3)"
+0.0,2457953,2,1228976.5,1228976.5,1169104,1288849,84672.5,"strata::kernels::<unnamed>::broadcast_batch_kernel(const float *, const float *, float *, int)"
+0.0,2300704,4,575176.0,575512.0,547719,601961,29169.0,"strata::kernels::<unnamed>::embed_rows_kernel(int, const unsigned char *, unsigned long, const int *, long, float *)"
+0.0,2246175,2,1123087.5,1123087.5,1046991,1199184,107616.7,"strata::prefill::<unnamed>::gr_broadcast_kernel(const float *, float *, long)"
+0.0,1021517,32,31922.4,31696.0,17376,46849,9553.6,"void strata::kernels::<unnamed>::gr_down_multi_kernel<(int)2560, (int)8, (bool)0>(strata::kernels::<unnamed>::GrMulti)"
+0.0,994634,72,13814.4,14032.0,12513,15200,1035.8,"strata::prefill::<unnamed>::gdn_gates_kernel(const float *, const float *, const float *, float *, float *, long)"
+0.0,583495,2,291747.5,291747.5,279971,303524,16654.5,"strata::prefill::<unnamed>::to_f16_kernel(const float *, unsigned short *, long)"
+0.0,578024,2,289012.0,289012.0,275812,302212,18667.6,"strata::prefill::<unnamed>::to_bf16_kernel(const float *, unsigned short *, unsigned short *, long)"
+0.0,574151,1,574151.0,574151.0,574151,574151,0.0,"void strata::kernels::<unnamed>::gather_rows_kernel<unsigned int>(const T1 *, long long, const int *, long long, T1 *)"
+0.0,417445,24,17393.5,17424.5,16544,17825,302.0,"void strata::kernels::<unnamed>::append_blocks<(bool)0>(const float *, long, long, int, const float *, float, const float *, const float *, float *, int *, long, long, float, float, float, float, float, float, const int *, strata::kernels::RopeTab)"
+0.0,412998,3,137666.0,154562.0,48673,209763,81863.3,"void mul_mat_q<(ggml_type)18, (int)96, (bool)0>(const char *, const int *, const int *, const int *, float *, float *, const float *, uint3, int, int, int, int, int, uint3, uint3, int, int, int, uint3, uint3, int, int, int, uint3)"
+0.0,349349,4,87337.3,91041.5,32608,134658,42324.7,"void mul_mat_q<(ggml_type)20, (int)96, (bool)0>(const char *, const int *, const int *, const int *, float *, float *, const float *, uint3, int, int, int, int, int, uint3, uint3, int, int, int, uint3, uint3, int, int, int, uint3)"
+0.0,264196,12,22016.3,22096.0,19361,24768,1717.1,"void strata::kernels::<unnamed>::gr_up75_kernel<(int)8, (bool)0>(strata::kernels::<unnamed>::GrMulti)"
+0.0,151492,72,2104.1,2112.0,1984,2304,60.0,"strata::prefill::<unnamed>::gdn_conv_hist_kernel(float *, const float *, long)"
+0.0,146306,4,36576.5,36544.5,35008,38209,1775.6,"void strata::kernels::<unnamed>::gr_down_staged_kernel<(int)8, (bool)0>(strata::kernels::<unnamed>::GrMulti)"
+0.0,142210,1,142210.0,142210.0,142210,142210,0.0,"void mul_mat_q<(ggml_type)23, (int)96, (bool)0>(const char *, const int *, const int *, const int *, float *, float *, const float *, uint3, int, int, int, int, int, uint3, uint3, int, int, int, uint3, uint3, int, int, int, uint3)"
+0.0,130403,16,8150.2,7712.0,7168,9313,786.8,strata::kernels::<unnamed>::gr_norm_multi_kernel(strata::kernels::<unnamed>::GrMulti)
+0.0,119808,32,3744.0,3776.0,3200,4320,249.2,strata::kernels::<unnamed>::gr_norm_split_kernel(strata::kernels::<unnamed>::GrMulti)
+0.0,114178,6,19029.7,19152.5,17313,20800,1532.3,"void strata::kernels::<unnamed>::gr_up75_kernel<(int)6, (bool)1>(strata::kernels::<unnamed>::GrMulti)"
+0.0,108802,6,18133.7,18128.5,16512,19456,1268.7,"void strata::kernels::<unnamed>::gr_up75_kernel<(int)5, (bool)1>(strata::kernels::<unnamed>::GrMulti)"
+0.0,97826,6,16304.3,16144.5,14817,17664,1185.2,"void strata::kernels::<unnamed>::gr_up75_kernel<(int)4, (bool)1>(strata::kernels::<unnamed>::GrMulti)"
+0.0,88673,6,14778.8,14976.0,13792,15552,751.2,"void strata::kernels::<unnamed>::gr_up_multi_kernel<(int)2, (bool)1, (bool)0>(strata::kernels::<unnamed>::GrMulti)"
+0.0,86337,6,14389.5,14272.0,13153,15584,914.2,"void strata::kernels::<unnamed>::gr_up75_kernel<(int)3, (bool)1>(strata::kernels::<unnamed>::GrMulti)"
+0.0,82977,6,13829.5,13680.5,12992,14944,716.5,"void strata::kernels::<unnamed>::gr_up_multi_kernel<(int)1, (bool)1, (bool)0>(strata::kernels::<unnamed>::GrMulti)"
+0.0,64192,36,1783.1,1728.0,1696,2112,109.2,strata::kernels::<unnamed>::reset_kernel(strata::kernels::KvStreamMap)
+0.0,63392,2,31696.0,31696.0,30560,32832,1606.5,"void strata::prefill::<unnamed>::rope_kernel<(bool)0>(float *, long, long, long, long, float, float, float, float, float, float, const int *, strata::kernels::RopeTab)"
+0.0,58466,2,29233.0,29233.0,29217,29249,22.6,"void strata::kernels::<unnamed>::gr_down_staged_kernel<(int)6, (bool)1>(strata::kernels::<unnamed>::GrMulti)"
+0.0,50721,2,25360.5,25360.5,22753,27968,3687.6,void strata::kernels::<unnamed>::gr_up_kernel<(bool)0>(strata::kernels::FusedGrArgs)
+0.0,50689,2,25344.5,25344.5,25089,25600,361.3,"void strata::kernels::<unnamed>::gr_down_staged_kernel<(int)5, (bool)1>(strata::kernels::<unnamed>::GrMulti)"
+0.0,49377,2,24688.5,24688.5,24640,24737,68.6,"void strata::kernels::<unnamed>::gr_down_staged_kernel<(int)4, (bool)1>(strata::kernels::<unnamed>::GrMulti)"
+0.0,44033,1,44033.0,44033.0,44033,44033,0.0,"strata::kernels::<unnamed>::sampler_greedy_kernel(const float *, int, const int *, int, strata::kernels::SamplerParams, int, int, int *)"
+0.0,40705,2,20352.5,20352.5,20225,20480,180.3,"void strata::kernels::<unnamed>::gr_down_staged_kernel<(int)3, (bool)1>(strata::kernels::<unnamed>::GrMulti)"
+0.0,38752,2,19376.0,19376.0,19264,19488,158.4,"void mul_mat_q_stream_k_fixup<(ggml_type)8, (int)128, (bool)0>(const int *, const int *, float *, float *, uint3, int, int, int, uint3, int, uint3, int, uint3)"
+0.0,37792,24,1574.7,1584.0,1280,1792,122.7,"strata::kernels::<unnamed>::append_tail(const float *, long, long, float *)"
+0.0,35168,2,17584.0,17584.0,17376,17792,294.2,"void strata::kernels::<unnamed>::gr_down_staged_kernel<(int)2, (bool)1>(strata::kernels::<unnamed>::GrMulti)"
+0.0,31361,2,15680.5,15680.5,14848,16513,1177.3,void strata::kernels::<unnamed>::gr_down_kernel<(bool)0>(strata::kernels::FusedGrArgs)
+0.0,26048,12,2170.7,2176.0,2112,2272,44.9,"void strata::kernels::<unnamed>::append_first<(bool)0>(const float *, const float *, float, float *, float *, float, float, float, float, float, float, const int *, strata::kernels::RopeTab)"
+0.0,23200,2,11600.0,11600.0,11424,11776,248.9,"void strata::kernels::<unnamed>::gr_down_staged_kernel<(int)1, (bool)1>(strata::kernels::<unnamed>::GrMulti)"
+0.0,19168,1,19168.0,19168.0,19168,19168,0.0,"void mul_mat_q<(ggml_type)22, (int)16, (bool)0>(const char *, const int *, const int *, const int *, float *, float *, const float *, uint3, int, int, int, int, int, uint3, uint3, int, int, int, uint3, uint3, int, int, int, uint3)"
+0.0,18817,1,18817.0,18817.0,18817,18817,0.0,"void mul_mat_q_stream_k_fixup<(ggml_type)22, (int)128, (bool)0>(const int *, const int *, float *, float *, uint3, int, int, int, uint3, int, uint3, int, uint3)"
+0.0,18624,1,18624.0,18624.0,18624,18624,0.0,"void mul_mat_q_stream_k_fixup<(ggml_type)23, (int)128, (bool)0>(const int *, const int *, float *, float *, uint3, int, int, int, uint3, int, uint3, int, uint3)"
+0.0,17088,1,17088.0,17088.0,17088,17088,0.0,"void mul_mat_q_stream_k_fixup<(ggml_type)23, (int)112, (bool)0>(const int *, const int *, float *, float *, uint3, int, int, int, uint3, int, uint3, int, uint3)"
+0.0,14592,1,14592.0,14592.0,14592,14592,0.0,"void mul_mat_q_stream_k_fixup<(ggml_type)20, (int)112, (bool)0>(const int *, const int *, float *, float *, uint3, int, int, int, uint3, int, uint3, int, uint3)"
+0.0,13312,1,13312.0,13312.0,13312,13312,0.0,"void mul_mat_q_stream_k_fixup<(ggml_type)18, (int)96, (bool)0>(const int *, const int *, float *, float *, uint3, int, int, int, uint3, int, uint3, int, uint3)"
+0.0,12097,1,12097.0,12097.0,12097,12097,0.0,"void mul_mat_q_stream_k_fixup<(ggml_type)20, (int)96, (bool)0>(const int *, const int *, float *, float *, uint3, int, int, int, uint3, int, uint3, int, uint3)"
+0.0,9440,1,9440.0,9440.0,9440,9440,0.0,"void mul_mat_q<(ggml_type)42, (int)16, (bool)0>(const char *, const int *, const int *, const int *, float *, float *, const float *, uint3, int, int, int, int, int, uint3, uint3, int, int, int, uint3, uint3, int, int, int, uint3)"
+0.0,6784,1,6784.0,6784.0,6784,6784,0.0,"void mul_mat_q<(ggml_type)20, (int)8, (bool)0>(const char *, const int *, const int *, const int *, float *, float *, const float *, uint3, int, int, int, int, int, uint3, uint3, int, int, int, uint3, uint3, int, int, int, uint3)"
+0.0,6528,1,6528.0,6528.0,6528,6528,0.0,"void mul_mat_q<(ggml_type)23, (int)8, (bool)0>(const char *, const int *, const int *, const int *, float *, float *, const float *, uint3, int, int, int, int, int, uint3, uint3, int, int, int, uint3, uint3, int, int, int, uint3)"
+0.0,6432,2,3216.0,3216.0,3168,3264,67.9,"strata::kernels::<unnamed>::history_batch_kernel(float *, const float *, int)"
+0.0,5408,3,1802.7,1536.0,1504,2368,489.9,"strata::prefill::mmq::<unnamed>::iota_kernel(int *, long)"
+0.0,4384,1,4384.0,4384.0,4384,4384,0.0,"void mul_mat_q_stream_k_fixup<(ggml_type)23, (int)8, (bool)0>(const int *, const int *, float *, float *, uint3, int, int, int, uint3, int, uint3, int, uint3)"
+0.0,3232,1,3232.0,3232.0,3232,3232,0.0,"void mul_mat_q_stream_k_fixup<(ggml_type)22, (int)16, (bool)0>(const int *, const int *, float *, float *, uint3, int, int, int, uint3, int, uint3, int, uint3)"
+0.0,2848,1,2848.0,2848.0,2848,2848,0.0,"void mul_mat_q_stream_k_fixup<(ggml_type)42, (int)16, (bool)0>(const int *, const int *, float *, float *, uint3, int, int, int, uint3, int, uint3, int, uint3)"
+0.0,2816,1,2816.0,2816.0,2816,2816,0.0,"void mul_mat_q_stream_k_fixup<(ggml_type)20, (int)8, (bool)0>(const int *, const int *, float *, float *, uint3, int, int, int, uint3, int, uint3, int, uint3)"
+0.0,2176,1,2176.0,2176.0,2176,2176,0.0,"strata::kernels::<unnamed>::ring_kernel(int *, long long, long long)"
