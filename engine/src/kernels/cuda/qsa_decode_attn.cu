@@ -145,18 +145,30 @@ __device__ __forceinline__ void load8_turbo(const QsaAttnPools& p, bool value, l
     const float norm = __half2float(__ushort_as_half(*reinterpret_cast<const uint16_t*>(blk)));
     const uint8_t* qs = blk + 2;
     const int t = d0 & 127;
-    if constexpr (TIER == kTurbo8) {
+    if constexpr (TIER == kTurbo8 || TIER == kTurbo4) {
+        // Wide word loads (the prompt gather's pattern, 1bcb6a5c): every call site passes d0 = lane*8,
+        // so t is a multiple of 8 and the code run (8 bytes for turbo8, 4 for turbo4) starts at 0 or 2
+        // mod 4 - the 260/132-B row strides keep it there. One floor-aligned word window + uniform
+        // funnel shifts replace the per-byte LDG.E.U8s; every extraction is a constant-indexed register
+        // read. The window overreads at most 7 bytes past the run; the VRAM pools carry 16 spare bytes
+        // after their last row (layer.cpp) and the parity harness mallocs +64.
+        const uint8_t* run = qs + (TIER == kTurbo8 ? t : t / 2);
+        const uint32_t off = (uint32_t) (reinterpret_cast<uintptr_t>(run) & 3u);   // 0 or 2, warp-uniform
+        const uint32_t* wa = reinterpret_cast<const uint32_t*>(reinterpret_cast<uintptr_t>(run) - off);
+        const uint32_t w0 = __ldg(wa), w1 = __ldg(wa + 1);
+        const uint32_t s0 = __funnelshift_r(w0, w1, off * 8u);   // run bytes 0..3
+        if constexpr (TIER == kTurbo8) {
+            const uint32_t s1 = __funnelshift_r(w1, __ldg(wa + 2), off * 8u);   // run bytes 4..7
 #pragma unroll
-        for (int j = 0; j < 8; ++j) out[j] = d_tq8_centroids[qs[t + j]] * norm;
-    } else if constexpr (TIER == kTurbo4) {
-        const uint8_t two = qs[t / 2];
-        const bool hi = (t & 1);
+            for (int j = 0; j < 8; ++j) {
+                const uint32_t b = (j < 4 ? s0 : s1) >> (8 * (j & 3));
+                out[j] = d_tq8_centroids[b & 0xFFu] * norm;
+            }
+        } else {
+            // t even (a multiple of 8): value j is nibble j of the 4-byte run, low nibble first.
 #pragma unroll
-        for (int j = 0; j < 8; ++j) {
-            const uint8_t b = ((t + j) & 1) == (hi ? 1 : 0) && ((t + j) / 2) == (t / 2)
-                                  ? two : qs[(t + j) / 2];
-            const uint8_t idx = ((t + j) & 1) ? (b >> 4) : (b & 0xF);
-            out[j] = d_tq4_centroids[idx] * norm;
+            for (int j = 0; j < 8; ++j)
+                out[j] = d_tq4_centroids[(s0 >> (4 * j)) & 0xFu] * norm;
         }
     } else {
 #pragma unroll
