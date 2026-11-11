@@ -1,0 +1,28 @@
+NEWHASH df20e1b18b744abc
+PASS int8 IMMA ctx 32768, 2048 queries: vs FP64 2.84e-06 (v2 3.88e-06, FP32 3.05e-06); IMMA vs v2 7.42e-06 (2e-06 of scale); v2 6.235 -> IMMA 4.456 ms per chunk (1.40x)
+PASS int8 ctx 32768, 2048 queries: vs FP64 old 3.05e-06 new 3.88e-06 (output scale 3.68); new vs old 8.06e-06 (2.2e-06 of scale); 35.053 -> 6.226 ms per chunk (5.63x); new output checksum df20e1b18b744abc
+NEWHASH fb9f39954dfc448d
+PASS fp16 ctx 32768, 2048 queries: vs FP64 old 1.86e-06 new 5.05e-06 (output scale 3.53); new vs old 5.48e-06 (1.3e-06 of scale); 33.194 -> 20.877 ms per chunk (1.59x); new output checksum fb9f39954dfc448d
+NEWHASH 675ff60b3a7bdb81
+PASS q4_0 ctx 32768, 2048 queries: vs FP64 old 3.79e-06 new 1.02e-05 (output scale 7.71); new vs old 2.43e-05 (3.1e-06 of scale); 34.429 -> 8.992 ms per chunk (3.83x); new output checksum 675ff60b3a7bdb81
+NEWHASH 00529ba42584f4a5
+PASS q4_0 ctx 1500, 1500 queries: vs FP64 old 4.87e-06 new 5.66e-06 (output scale 7.85); new vs old 1.36e-05 (1.7e-06 of scale); 10.033 -> 2.417 ms per chunk (4.15x); new output checksum 00529ba42584f4a5
+NEWHASH 3f5de6d9c5859c93
+PASS turbo8 ctx 32768, 2048 queries: vs FP64 old 3.08e-06 new 0.00342 (output scale 4.29); new vs old 0.00589 (0.0013 of scale); 37.932 -> 15.851 ms per chunk (2.39x); new output checksum 3f5de6d9c5859c93
+NEWHASH 57ac647a22162714
+PASS turbo4 ctx 32768, 2048 queries: vs FP64 old 1.52e-08 new 1.32e-05 (output scale 0.0519); new vs old 4.74e-05 (0.00051 of scale); 34.722 -> 7.783 ms per chunk (4.46x); new output checksum 57ac647a22162714
+NEWHASH 811499bbd90c4687
+PASS turbo3_tcq ctx 32768, 2048 queries: vs FP64 old 1.46e-08 new 1.03e-05 (output scale 0.0363); new vs old 1.82e-05 (0.00027 of scale); 38.513 -> 14.214 ms per chunk (2.71x); new output checksum 811499bbd90c4687
+NEWHASH 13b7ecd0be056f87
+PASS turbo2_tcq ctx 32768, 2048 queries: vs FP64 old 1.2e-08 new 7.27e-06 (output scale 0.0302); new vs old 1.85e-05 (0.00048 of scale); 37.957 -> 13.647 ms per chunk (2.78x); new output checksum 13b7ecd0be056f87
+NEWHASH e0ff98e1d5b11b11
+PASS turbo1_tcq ctx 32768, 2048 queries: vs FP64 old 1.19e-08 new 7.87e-06 (output scale 0.0338); new vs old 1.06e-05 (0.00027 of scale); 38.147 -> 13.041 ms per chunk (2.93x); new output checksum e0ff98e1d5b11b11
+NEWHASH d7e06a8277ab95ad
+PASS turbo4 ctx 1500, 1500 queries: vs FP64 old 4.58e-08 new 0.00017 (output scale 0.898); new vs old 0.000202 (0.00022 of scale); 10.127 -> 2.067 ms per chunk (4.90x); new output checksum d7e06a8277ab95ad
+NEWHASH 0e106eb2913dee2e
+PASS int8 IMMA ctx 1500, 1500 queries: vs FP64 2.37e-06 (v2 3.3e-06, FP32 1.9e-06); IMMA vs v2 7.39e-06 (2e-06 of scale); v2 1.555 -> IMMA 1.196 ms per chunk (1.30x)
+PASS int8 ctx 1500, 1500 queries: vs FP64 old 1.9e-06 new 3.3e-06 (output scale 3.54); new vs old 7.39e-06 (2e-06 of scale); 9.484 -> 1.590 ms per chunk (5.96x); new output checksum 0e106eb2913dee2e
+NEWHASH eeb1764270f9debe
+PASS int8 IMMA ctx 2100, 256 queries: vs FP64 2.73e-06 (v2 3.26e-06, FP32 1.82e-06); IMMA vs v2 5.84e-06 (1.6e-06 of scale); v2 0.806 -> IMMA 0.637 ms per chunk (1.27x)
+PASS int8 ctx 2100, 256 queries: vs FP64 old 1.82e-06 new 3.26e-06 (output scale 3.66); new vs old 6.14e-06 (1.7e-06 of scale); 3.663 -> 0.763 ms per chunk (4.80x); new output checksum eeb1764270f9debe
+FAILURES: 0

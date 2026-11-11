@@ -1,0 +1,14 @@
+{"tag": "dma0", "round": 1, "case": "pp@32K", "boot_s": 66.0, "prompt_n": 31336, "pp": 1665.6, "prompt_ms": 18813.7, "drafts": [43, 23], "text_sha": "1011586760bbb409", "hit_pct": ["57.6", "78.2", "95.3"]}
+{"tag": "dma0", "round": 1, "case": "pp@250K", "prompt_n": 222306, "pp": 2286.1, "prompt_ms": 97243.7, "hit_pct": ["57.6", "78.2", "95.3"]}
+{"tag": "dma1", "round": 1, "case": "pp@32K", "boot_s": 58.0, "prompt_n": 31336, "pp": 2459.0, "prompt_ms": 12743.3, "drafts": [43, 23], "text_sha": "1011586760bbb409", "hit_pct": ["84.4", "88.0", "86.6"]}
+{"tag": "dma1", "round": 1, "case": "pp@250K", "prompt_n": 222306, "pp": 2287.5, "prompt_ms": 97183.4, "hit_pct": ["84.4", "88.0", "86.6"]}
+{"tag": "dma1", "round": 1, "case": "needle@32k", "needle": ["32k depth  10%: FOUND  (31,634 prompt tokens, 14 s)", "  32k depth  50%: FOUND  (31,634 prompt tokens, 13 s)", "  32k depth  90%: FOUND  (31,635 prompt tokens, 13 s)", "3 of 3 found"], "hit_pct": ["84.4", "88.0", "86.6"]}
+{"tag": "dma1", "round": 1, "case": "needle@128k", "needle": ["128k depth  10%: FOUND  (123,371 prompt tokens, 53 s)", " 128k depth  50%: FOUND  (123,371 prompt tokens, 46 s)", " 128k depth  90%: FOUND  (123,372 prompt tokens, 47 s)", "3 of 3 found"], "hit_pct": ["84.4", "88.0", "86.6"]}
+{"tag": "q4_0", "round": 1, "case": "pp@32K", "boot_s": 58.0, "prompt_n": 31336, "pp": 1747.7, "prompt_ms": 17929.9, "drafts": [33, 25], "text_sha": "999c5819909c9417", "hit_pct": ["65.5", "78.5", "95.9"]}
+{"tag": "q4_0", "round": 1, "case": "pp@250K", "prompt_n": 222306, "pp": 2172.9, "prompt_ms": 102309.6, "hit_pct": ["65.5", "78.5", "95.9"]}
+{"tag": "q4_0", "round": 2, "case": "pp@32K", "boot_s": 58.0, "prompt_n": 31336, "pp": 2421.3, "prompt_ms": 12941.7, "drafts": [33, 25], "text_sha": "999c5819909c9417", "hit_pct": ["65.5", "78.5", "95.9"]}
+{"tag": "q4_0", "round": 2, "case": "pp@250K", "prompt_n": 222306, "pp": 2254.4, "prompt_ms": 98610.8, "hit_pct": ["65.5", "78.5", "95.9"]}
+{"tag": "dma1", "round": 2, "case": "pp@32K", "boot_s": 56.0, "prompt_n": 31336, "pp": 1786.4, "prompt_ms": 17541.7, "drafts": [43, 23], "text_sha": "1011586760bbb409", "hit_pct": ["57.6", "78.2", "95.3"]}
+{"tag": "dma1", "round": 2, "case": "pp@250K", "prompt_n": 222306, "pp": 2231.1, "prompt_ms": 99640.1, "hit_pct": ["57.6", "78.2", "95.3"]}
+{"tag": "dma0", "round": 2, "case": "pp@32K", "boot_s": 58.0, "prompt_n": 31336, "pp": 1490.6, "prompt_ms": 21021.8, "drafts": [43, 23], "text_sha": "1011586760bbb409", "hit_pct": ["57.6", "78.2", "95.3"]}
+{"tag": "dma0", "round": 2, "case": "pp@250K", "prompt_n": 222306, "pp": 2270.6, "prompt_ms": 97904.6, "hit_pct": ["57.6", "78.2", "95.3"]}
