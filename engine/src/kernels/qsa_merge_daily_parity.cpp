@@ -26,6 +26,7 @@
 //   qsa_merge_daily_parity [--device N] --bench   plus each merge's time per call at target/drafter caps2051/32768
 #include "strata/kernels/kv_q4.hpp"
 #include "strata/kernels/kv_q8.hpp"
+#include "strata/kernels/kv_turbo.hpp"
 #include "strata/kernels/qsa.hpp"
 #include "strata/kernels/qsa_decode_attn.hpp"
 
@@ -281,7 +282,31 @@ struct Harness {
                 daily_same = false;
             }
         }
-        return same && nan == 0 && entry_same && daily_same;
+        // STRATA_TURBO_FUSE_ROT (Task 8 piece 3): the fused merge epilogue must equal the unfused merge
+        // followed by the seam's inverse rotation, bitwise, for both mergers and every KV format.
+        bool fuse_same = true;
+        {
+            float *ref = nullptr, *fus = nullptr;
+            ck(cudaMalloc(&ref, n * 4), "fuse ref alloc");
+            ck(cudaMalloc(&fus, n * 4), "fuse fus alloc");
+            for (int v2 = 0; v2 < 2; ++v2) {
+                ck(cudaMemset(attn_new, 0x7F, n * 4), "fuse plain refill");
+                k::qsa_decode_attn_merge_only(steps, c.cap, s, scratch, attn_new, c.n_q, v2, nullptr, 0);
+                k::turbo_rotate_inverse128_cuda(attn_new, ref, c.n_q * NH * 2, nullptr);
+                k::qsa_decode_attn_merge_only(steps, c.cap, s, scratch, fus, c.n_q, v2, nullptr, 1);
+                ck(cudaDeviceSynchronize(), "fuse sync");
+                std::vector<float> r(n), f(n);
+                ck(cudaMemcpy(r.data(), ref, n * 4, cudaMemcpyDeviceToHost), "fuse ref down");
+                ck(cudaMemcpy(f.data(), fus, n * 4, cudaMemcpyDeviceToHost), "fuse fus down");
+                if (std::memcmp(r.data(), f.data(), n * 4) != 0) {
+                    std::printf("FAIL FUSE %s v2=%d cap %lld n_q %d: fused merge != merge + seam inverse\n",
+                                fmt_name(c.fmt), v2, (long long) c.cap, c.n_q);
+                    fuse_same = false;
+                }
+            }
+            cudaFree(ref); cudaFree(fus);
+        }
+        return same && nan == 0 && entry_same && daily_same && fuse_same;
     }
 };
 
