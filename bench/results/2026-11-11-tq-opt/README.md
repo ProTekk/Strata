@@ -203,12 +203,21 @@ GPU time (was 11.2%). The tier-sized-smem + thread-utilization surgery can win a
 ~200-300 ms more at 32K, against the port's most fragile tie-break contract — Jacob's call
 (question §5.1 still open; turbo4 remains the daily tier and was untouched by all of this).
 
-## Session state (2026-11-11 evening)
+## Session state (2026-11-11 night, final)
 
 Commits on merge/v0.2.12 (LOCAL ONLY, nothing pushed): a9d7ff0c (Task 1), 7a2c80ac (Task 3),
-b76d5c7a (Task 7 knob lift — Jacob: "if neutral, leave it"), b83bca3f (Task 6), fc0d1ed3
-(Task 8 pieces 1+2, opt-in), d4718491/7eac0783 (receipts). The daily config's vram-reserve
-bumped 512 -> 896 (Jacob: "bump if you want"; the file is untracked/local).
+b76d5c7a (Task 7 knob lift), b83bca3f (Task 6), fc0d1ed3 (Task 8 PP fusion), the dflash2
+spill fix, Task 8 piece 3 (TG inverse fusion), Task 11 (gather codebooks), + receipts.
+The daily config's vram-reserve bumped 512 -> 896 (untracked/local file).
+
+Backlog status: Tasks 0,1,2,3,5,6,7,11 DONE; Task 8 pieces 1-3 DONE (PP forward+inverse,
+TG inverse), piece 4 (TG forward into rope) NOT done — design noted above; Task 4 shelved
+(turbo4-only priority, and Task 3 dropped the TCQ encode to 3.4% of PP); Task 9's TCQ/turbo8
+RAW staging shelved (same priority); Task 10 out of scope (Jacob). The STRATA_TURBO_FUSE_ROT
+knob (PP + TG inverse) stays DEFAULT-OFF: every gate is bitwise and the kernel deltas are
+measured, but adoption (config env or code default) needs the house 6-boot A/B protocol and
+Jacob's go — the 2-round probes here show parity-to-slightly-positive wall rates with the
+GPU-time wins above.
 
 Jacob's decisions (18:22): (1) turbo4 is the only tier that matters — Task 4 shelved,
 TCQ-focused Task 9 shelved; (2) keep the DMA knob lift; (3) DS4.1 out of scope — Task 10
@@ -303,3 +312,73 @@ NOT done (Task 8's TG half, pieces 3-4): inverse into the decode attn_merge epil
 forward into the q RMS-norm/rope kernel (layer.cpp / mtp.cpp / verify.cpp seams, ~24 rotate
 launches/token, graph-captured path — its own surgery + TG A/B). The knob stays default-off;
 adoption (config env or default flip) needs the house 6-boot protocol + Jacob's go.
+
+## dflash2 spill fix (DONE, Jacob: "fix the spill")
+
+The two pre-existing `gemm4_rows_kernel<2,2,2>/<4,2,2>` STACK 16 violations: ptxas kept the
+prologue-derived store indices (sub/row0/ncols) live across the whole loop, and the xs[8]
+scale array per unrolled step (UNR=2) pushed the live set over the small-block register
+budget. Fix, both value-identical: (1) the column's scale loads inside the c loop (one live
+float instead of the array per step — same loads, same per-(r,c) arithmetic order); (2) the
+epilogue re-derives its store indices from the launch geometry (S2R + integer ops + the
+constant-space segment pick) instead of the prologue's values (both rows kernels). Spill
+guard: **0 not allowed** across all four libraries. No df2 device parity harness exists in
+the tree (tools/dflash2 is offline research tooling with Windows paths); bitwise by
+construction + ctest subset 47/47. The df2 head is opt-in (STRATA_DF2_HEAD), not the house
+drafter.
+
+## Task 8 piece 3 — TG inverse rotation in the merge epilogue (DONE, same knob)
+
+`attn_merge_kernel` / `attn_merge_v2_kernel` gain `fuse_rot`: the store becomes
+`da_merge_store` — one block per (head, query), HD=256 threads = the head's two 128-groups,
+smem butterfly in the rotate128 kernel's exact stage order (inverse: *s2 -> stages ->
+*kInvSqrt128*s1), 8 syncs. The rotation scales are the decode TU's own `__device__` copies
+(d_da_rot_s1/s2, uploaded in turbo_attn_tables; launch_merge also uploads them for
+merge-only callers). `qsa_decode_attn_step/batch` take `fuse_rot` (default 0); the seams in
+layer.cpp / mtp.cpp / verify.cpp skip their inverse launch ONLY when the fusing call is the
+one that runs (fast path / batch-not-split / no dump; the gather, short-adapter, split and
+per-row fallbacks keep the seam). The forward rotation stays a launch (piece 4, below).
+
+Gates (`task8/tg/`): qsa_merge_daily_parity gained the **FUSE chain** — fused merge ==
+unfused merge + the seam's inverse kernel, bitwise, both mergers × all four KV formats:
+**1172/1172 cases, 0 differ**. kv_turbo_parity 6/6; qsa_prompt_attn_parity FAILURES: 0, all
+12 NEWHASHes identical; ctest subset 47/47; spill gate 0 not allowed.
+
+nsys TG (`nsys_tg.py`, --cuda-graph-trace=node, daily shape under the user scope, 46K prompt
++ 2×128-token generations, knob off -> on):
+
+| kernel | off | on |
+|---|---:|---:|
+| turbo_rotate128_kernel | 213.3 ms / 1586 | **3.0 ms / 721** (inverse launches gone) |
+| attn_merge_v2_kernel<16> | 7.7 / 721 | 8.1 / 721 (+0.4, the butterfly) |
+| attn_chunk_kernel_pre75<4,8,1,1> | 39.5 / 721 | 39.4 / 721 (unchanged) |
+| total GPU (capture window) | 18892 ms | 18742 ms (**−0.80%**) |
+
+Engine A/B (`probe_tgfuse.py`, `tgfuse_ab.jsonl`, 2 rounds alternating, tg@46080 ×2 per boot,
+needle on the fused arm): fuse0 mean 76.17 [72.1, 80.2, 71.6, 80.8] vs fuse1 75.42
+[69.0, 80.1, 71.5, 81.1] — **warm-run parity: 80.5 vs 80.6 t/s** (run1 swings with the
+adaptive tier's swap churn, as in every probe this session). **Reply sha AND draft counters
+identical in all 4 boots** ([28,25],[38,26]) — the TG fusion is bit-exact end to end.
+**Needle 6/6** on the fused arm (32k 3/3, 128k 3/3). Raw: `tg_off*`, `tg_on*`
+(the first off capture ran in the 4-GiB scope, file-bound tg 12.8 — kept in `tg_4g_scope/`
+as the regime reminder; the quoted numbers are the user-scope re-run).
+
+## Task 8 piece 4 — TG forward rotation (NOT done, design noted)
+
+The forward seam (12 launches/token) stays. Fusing it into the norm+rope kernels is a
+multi-kernel restructure, not an epilogue: the house q path is `norm_rope_kernel` (one block
+per row, 256 threads — butterfly-able), but the drafter/verify paths use
+`native_qsa_rms_norm_weighted` + `native_rope_apply`, whose in-place variant runs **32
+threads per row** and only touches the n_rot=64 rope dims — the butterfly would need a new
+launch shape there. The plan's "one piece at a time" applies; piece 3 is the delivered half.
+
+## Task 11 — gather fallback codebooks (DONE, the performance half)
+
+`kv_gather_turbo_kernel`'s vanilla reads moved from `__constant__` c_turbo4/8_centroids to
+`__device__` d_turbo4/8_centroids (same constexpr source, uploaded in upload_tables) — the
+divergent per-lane indices took the L1 path instead of constant-cache replays, the same fix
+Task 3 gave the TCQ codebooks (the gather's TCQ reads already rode turbo_tcq_cb's move).
+Value-identical: kv_turbo_parity 6/6 (its [4/6] gather check), NEWHASHes identical, ctest
+47/47. The table-unification half (extern-shared __device__ set across TUs) is maintenance
+with no performance claim — left undone. The vanilla encode and rotate128 kernel keep their
+__constant__ scales (already cheap / bandwidth-bound; the fusion removes the launches).
