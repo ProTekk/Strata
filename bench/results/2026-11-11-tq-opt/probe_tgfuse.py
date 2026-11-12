@@ -71,6 +71,17 @@ def one_boot(cfg, tag, rnd, needle):
             shas.append(hashlib.sha256((txt or "").encode()).hexdigest()[:16])
         rows.append({"tag": tag, "round": rnd, "case": "tg@46080", "tg": tgs, "drafts": drafts, "text_sha": shas})
         print(f"{tag} r{rnd}: tg {tgs} drafts {drafts} sha {shas}", flush=True)
+        # shallow warm decode: the 4K prompt is a prefix of the 46K one (cached), so this is the
+        # launch-bound regime where the fused rotation's ~24 fewer launches/token should show most
+        r = post({"messages": [{"role": "user", "content": PARA * (4096 // 22 + 2) + "\n\nSummarize the pattern in these records in two sentences."}],
+                  "max_tokens": 256, "temperature": 0, "chat_template_kwargs": {"enable_thinking": False}})
+        t = r.get("timings", {})
+        txt = (r.get("choices") or [{}])[0].get("message", {}).get("content")
+        rows.append({"tag": tag, "round": rnd, "case": "tg@4096", "tg": [t.get("predicted_per_second")],
+                     "prompt_n": t.get("prompt_n"),
+                     "drafts": [[t.get("draft_n"), t.get("draft_n_accepted")]],
+                     "text_sha": [hashlib.sha256((txt or "").encode()).hexdigest()[:16]]})
+        print(f"{tag} r{rnd}: tg@4096 {rows[-1]['tg']} prompt_n {rows[-1]['prompt_n']}", flush=True)
         if needle:
             for length in ("32k", "128k"):
                 nr = subprocess.run([str(PY), str(ROOT / "tools/needle_bench.py"), "--lengths", length,
@@ -105,10 +116,12 @@ def main():
     rows = [json.loads(l) for l in open(out)]
     print("\n=== summary ===")
     for tag, _, _ in arms:
+        for case in ("tg@46080", "tg@4096"):
+            mine = [x for x in rows if x["tag"] == tag and x["case"] == case]
+            tgs = [t for x in mine for t in x["tg"] if t]
+            if tgs:
+                print(f"{tag} {case}: mean {sum(tgs)/len(tgs):.2f} vals {[round(t,1) for t in tgs]}")
         mine = [x for x in rows if x["tag"] == tag and x["case"] == "tg@46080"]
-        tgs = [t for x in mine for t in x["tg"] if t]
-        if tgs:
-            print(f"{tag}: tg mean {sum(tgs)/len(tgs):.2f} vals {[round(t,1) for t in tgs]}")
         print(f"{tag}: sha {sorted({s for x in mine for s in x['text_sha']})} drafts {[x['drafts'] for x in mine]}")
 if __name__ == "__main__":
     main()
