@@ -16,14 +16,17 @@ bool native_rope_enabled();
 // corr_dims ramp along the pairs, and the mscale magnitude correction folded into cos and sin.
 // The struct's knobs are process constants, so kernel arguments baked at graph capture stay valid.
 void native_rope_apply(const float* x, float* out, int rows, int head_dim,
-                       int n_rot, const RopeScaling& scaling, const int* positions, void* stream);
+                       int n_rot, const RopeScaling& scaling, const int* positions, void* stream, int fuse_rot = 0);
 
 /// (#783 PR-f, stuchapin909) native_qsa_rms_norm_weighted + native_rope_apply in one launch, bit-identical to the pair
 /// (rope_parity check 6): x rows are `in_stride` apart (2 * head_dim reads a q row out of a q|gate row), out rows are
 /// head_dim apart, x may equal out when in_stride == head_dim. head_dim 128 or 256 and n_rot 64 only.
+/// fuse_rot=1 (STRATA_TURBO_FUSE_ROT, head_dim 256): the launch also forward-rotates each 128-group (bitwise
+/// turbo_rotate_forward128_cuda) - the caller skips that seam. native_rope_apply fuses only its 32-thread
+/// in-place variant (x == out, usable geometry); other shapes ignore the flag.
 void native_qsa_rms_norm_rope(const float* x, int in_stride, const float* gamma, float* out,
                               int rows, int head_dim, int n_rot, float epsilon,
-                              const RopeScaling& scaling, const int* positions, void* stream);
+                              const RopeScaling& scaling, const int* positions, void* stream, int fuse_rot = 0);
 /// Whether callers should take the fused kernel (and the in-place rope's 32-thread launch) for this geometry. On the
 /// CUDA build it is on unless STRATA_NO_NORM_ROPE=1; on the HIP build it is off until the AMD parity check passes there
 /// (rope_parity check 6) and only STRATA_NORM_ROPE=1 turns it on.
