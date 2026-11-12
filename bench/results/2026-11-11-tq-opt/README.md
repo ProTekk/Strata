@@ -210,14 +210,13 @@ b76d5c7a (Task 7 knob lift), b83bca3f (Task 6), fc0d1ed3 (Task 8 PP fusion), the
 spill fix, Task 8 piece 3 (TG inverse fusion), Task 11 (gather codebooks), + receipts.
 The daily config's vram-reserve bumped 512 -> 896 (untracked/local file).
 
-Backlog status: Tasks 0,1,2,3,5,6,7,11 DONE; Task 8 pieces 1-3 DONE (PP forward+inverse,
-TG inverse), piece 4 (TG forward into rope) NOT done — design noted above; Task 4 shelved
+Backlog status: Tasks 0,1,2,3,5,6,7,11 DONE; **Task 8 COMPLETE** (pieces 1-4: PP forward+inverse,
+TG inverse+forward — every rotation launch fused, bitwise, default-off knob); Task 4 shelved
 (turbo4-only priority, and Task 3 dropped the TCQ encode to 3.4% of PP); Task 9's TCQ/turbo8
 RAW staging shelved (same priority); Task 10 out of scope (Jacob). The STRATA_TURBO_FUSE_ROT
-knob (PP + TG inverse) stays DEFAULT-OFF: every gate is bitwise and the kernel deltas are
-measured, but adoption (config env or code default) needs the house 6-boot A/B protocol and
-Jacob's go — the 2-round probes here show parity-to-slightly-positive wall rates with the
-GPU-time wins above.
+knob stays DEFAULT-OFF: every gate is bitwise and the kernel deltas are measured, but adoption
+(config env or code default) needs the house 6-boot A/B protocol and Jacob's go — the 2-round
+probes show wall parity with the GPU-time wins above.
 
 Jacob's decisions (18:22): (1) turbo4 is the only tier that matters — Task 4 shelved,
 TCQ-focused Task 9 shelved; (2) keep the DMA knob lift; (3) DS4.1 out of scope — Task 10
@@ -363,14 +362,47 @@ identical in all 4 boots** ([28,25],[38,26]) — the TG fusion is bit-exact end 
 (the first off capture ran in the 4-GiB scope, file-bound tg 12.8 — kept in `tg_4g_scope/`
 as the regime reminder; the quoted numbers are the user-scope re-run).
 
-## Task 8 piece 4 — TG forward rotation (NOT done, design noted)
+## Task 8 piece 4 — TG forward rotation in the norm+rope epilogue (DONE, same knob)
 
-The forward seam (12 launches/token) stays. Fusing it into the norm+rope kernels is a
-multi-kernel restructure, not an epilogue: the house q path is `norm_rope_kernel` (one block
-per row, 256 threads — butterfly-able), but the drafter/verify paths use
-`native_qsa_rms_norm_weighted` + `native_rope_apply`, whose in-place variant runs **32
-threads per row** and only touches the n_rot=64 rope dims — the butterfly would need a new
-launch shape there. The plan's "one piece at a time" applies; piece 3 is the delivered half.
+The forward seam's launch rides the norm+rope launch that produces qcur:
+- `native_rope_apply`'s **32-thread in-place variant** (the decode seams' shape: x == out,
+  256 dims, n_rot 64): after the rope writes, one warp reads the whole row back (L1-hot;
+  the non-rope dims were normed in place by the preceding RMS kernel), rotates with the
+  **8-values-per-lane warp butterfly** (h=1,2,4 in registers, h=8..64 as shfl_xor(h/8) —
+  the same 7-stage sequence; the row's two 128-groups ride lanes 0-15 / 16-31 and xor <= 8
+  never crosses that boundary), writes it. No smem, no block syncs.
+- `norm_rope_kernel` (the fused norm+rope, 256 threads/row): smem butterfly epilogue, both
+  groups in parallel, the rotate128 stage order (forward: *s1 -> stages -> *kInvSqrt128*s2).
+- The scales are this TU's `__device__` copies of the same constexpr arrays (d_nr_rot_s1/s2).
+  The 128-thread out-of-place apply variant ignores the flag (not a seam shape; its early
+  returns make a block-sync epilogue unsafe). The wrappers gate fusion on the shape.
+- Seams: layer.cpp's normalize_rotate (qcur call only — kcur/q_idx keep the seam), mtp.cpp's
+  norm_rope + the fused norm_rope branch, verify.cpp's norm_rope_on / norm_rope_s / direct
+  fused calls (all three qcur branches). Each skips its forward launch only when the fused
+  call ran; the gate requires native rope + usable geometry (the 32-thread shape).
+
+The parity harness (rope_parity check 7) compares fused vs unfused+seam-forward bitwise on
+the house q shape for BOTH variants — it caught a real bug during bring-up: the group-1
+scale index read past the 128-entry array (8*lane+k >= 128); fixed with the within-group
+index. Final: **bit-identical, rope_parity 0 failures**.
+
+Gates (`task8/p4/`): rope_parity 0 failures (checks 1-7); kv_turbo_parity 6/6;
+qsa_prompt_attn_parity FAILURES: 0, all 12 NEWHASHes identical; qsa_merge_daily_parity
+1172/1172; ctest subset 47/47; spill gate 0 not allowed.
+
+nsys TG (`tg_on2`, pieces 3+4, same method as piece 3): **turbo_rotate128 213.3 ms / 1586
+(off) -> 3.0 / 721 (piece 3) -> 0.0 / 0 — every TG rotation launch gone.** The norm+rope
+launches absorb the forward butterfly (norm_rope_kernel 5.7 -> 6.6 ms / 2033; the 32-thread
+apply's epilogue is inside its 0.1 ms / 73), the merge keeps piece 3's +0.4 ms. Total GPU
+18892 -> 18773 ms (−0.63%; the window total rides the expert-fetch noise — the kernel-group
+delta is the evidence: ~212 ms of rotation work removed per window for +1.3 ms of epilogues).
+
+Engine A/B (`tgfuse_ab_p4.jsonl`, 2 rounds alternating): fuse0 [70.9, 81.3, 67.8, 80.0] vs
+fuse1 [72.9, 81.3, 62.0, 79.3] — **warm-run parity: 80.65 vs 80.3 t/s** (run1 swings with
+swap churn, one 62.0 outlier). **Reply sha AND draft counters identical in all 4 boots**,
+**needle 6/6** on the fused arm. Task 8 is now complete except the adoption decision: the
+knob removes every rotation launch on both paths, bitwise, with wall rates at parity in
+these 2-round probes — the house 6-boot protocol is the adoption gate.
 
 ## Task 11 — gather fallback codebooks (DONE, the performance half)
 
