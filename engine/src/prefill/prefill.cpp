@@ -5331,7 +5331,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         rope(m.q, T, kNHead, kHeadDim, kQW, p0, strata::kernels::rope_scaling(), m.cs);
                     }
                     if (st.kv_rot) strata::kernels::fwht256_inplace_cuda(m.q, T * kNHead, m.cs);
-                    if (st.kv_turbo) strata::kernels::turbo_rotate_forward128_cuda(m.q, m.q, T * kNHead * 2, m.cs);  // 2 groups of 128 per head
+                    // STRATA_TURBO_FUSE_ROT (backlog Task 8, piece 1): the prompt kernel forward-rotates q
+                    // during staging (bitwise this seam's kernel) and the launch disappears. can_fuse_rot
+                    // mirrors the batch's acceptance; the attention fallback below rotates if it refuses.
+                    const bool fuse_rot = st.kv_turbo && strata::kernels::qsa_prompt_attn_can_fuse_rot();
+                    if (st.kv_turbo && !fuse_rot) strata::kernels::turbo_rotate_forward128_cuda(m.q, m.q, T * kNHead * 2, m.cs);  // 2 groups of 128 per head
                     if (qsa_fuse_nr()) {
                         rms_rope_rows(m.q_idx, kIdxQW, kIdxK, m.q_idx, kIdxQW, (const float*) wiqn->data, T, kIdxQHeads, kIdxK, EPS, p0, strata::kernels::rope_scaling(), m.cs);
                     } else {
@@ -5571,8 +5575,13 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     // STRATA_PATTN_SM60=1 (qsa_pattn.hpp, sm_6x, int8 K/V): the decode kernels' output bit for bit from a
                     // score kernel and a value kernel that merges as it folds (no partials, no merge kernel), ~100
                     // queries a batch in the same scratch; any refusal or launch failure runs the loop below
-                    if (!gated && (old_attn || !strata::kernels::qsa_prompt_attn_batch(m.q, pools, m.sel_ids, m.steps_dev, m.cap, s,
-                                                                                        m.attn, T, m.cs)))
+                    const bool batch_ok = !gated && !old_attn &&
+                        strata::kernels::qsa_prompt_attn_batch(m.q, pools, m.sel_ids, m.steps_dev, m.cap, s,
+                                                               m.attn, T, m.cs, fuse_rot ? 1 : 0);
+                    if (!gated && (old_attn || !batch_ok)) {
+                        // the fallbacks consume ROTATED q: if the seam skipped its rotation for the fusion
+                        // and the batch refused (or STRATA_PROMPT_ATTN_OLD), do it here
+                        if (fuse_rot) strata::kernels::turbo_rotate_forward128_cuda(m.q, m.q, T * kNHead * 2, m.cs);
 #if !defined(STRATA_GPU_METAL)   // qsa_pattn.cu is in the CUDA / HIP kernel library only
                         if (!(strata::kernels::pattn_mode() != 0 &&
                               strata::kernels::qsa_pattn_batch(m.q, pools, m.sel_ids, m.steps_dev, m.cap, s, m.attn_scratch,
@@ -5586,8 +5595,9 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                                                    m.steps_dev + t0 * strata::kernels::kStepCount, m.cap,
                                                                    s, m.attn_scratch, m.attn + t0 * kQW, nb, m.cs);
                         }
+                    }
                     if (st.kv_rot || st.kv_hybrid) strata::kernels::fwht256_inplace_cuda(m.attn, T * kNHead, m.cs);
-                    if (st.kv_turbo) strata::kernels::turbo_rotate_inverse128_cuda(m.attn, m.attn, T * kNHead * 2, m.cs);  // 2 groups of 128 per head
+                    if (st.kv_turbo && !fuse_rot) strata::kernels::turbo_rotate_inverse128_cuda(m.attn, m.attn, T * kNHead * 2, m.cs);  // 2 groups of 128 per head (fused: the prompt epilogue did it)
                     pt.mark(kPfQsa, cs);
                     if (!gated) gate_attn(m.attn, m.Qf, m.attn_h, T, m.cs, ld_a);
                     if (!native_proj(m.gemm, wo, m.attn_h, m.bo, T, v.name("attn_output.weight"), err, 0, ld_a)) return false;

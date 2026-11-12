@@ -154,6 +154,11 @@ __device__ __half d_pa_tq2_cb_h[256];
 __device__ __half d_pa_tq2_cb_v_h[256];
 __device__ __half d_pa_tq1_cb_h[256];
 __device__ __half d_pa_tq1_cb_v_h[256];
+// the rotation scales for the fused forward rotation (STRATA_TURBO_FUSE_ROT): fp32, the SAME constexpr
+// arrays the rotate128 kernel uploads - __device__ globals, not __constant__ (the staging reads them with
+// per-lane indices; the values are identical, so the fused rotation is bitwise the seam kernel's)
+__device__ float d_pa_rot_s1[128];
+__device__ float d_pa_rot_s2[128];
 void prompt_attn_turbo_tables() {
     static bool done = false;
     if (done) return;
@@ -175,6 +180,8 @@ void prompt_attn_turbo_tables() {
     cudaMemcpyToSymbol(d_pa_tq2_cb_v_h, h2v, sizeof(h2v));
     cudaMemcpyToSymbol(d_pa_tq1_cb_h, h1, sizeof(h1));
     cudaMemcpyToSymbol(d_pa_tq1_cb_v_h, h1v, sizeof(h1v));
+    cudaMemcpyToSymbol(d_pa_rot_s1, kTurboWhtS1, sizeof(kTurboWhtS1));
+    cudaMemcpyToSymbol(d_pa_rot_s2, kTurboWhtS2, sizeof(kTurboWhtS2));
     done = true;
 }
 
@@ -235,12 +242,37 @@ __device__ __forceinline__ __half tq_group(const QsaAttnPools& p, bool value, lo
     return norm;
 }
 
+// The FWHT-128 butterfly, warp form with 4 values per lane (elements 4*lane+k): stages h=1,2 in
+// registers, h=4..64 as shfl_xor(h/4). The SAME 7-stage sequence and pairings as the rotate128
+// kernel's smem butterfly - each output's operation tree is fixed by the sequence, so this form is
+// bitwise equal to it (and to the serial register form kv_turbo_parity's host oracle replays).
+// Used by the fused rotations (STRATA_TURBO_FUSE_ROT): forward in the q staging, inverse in the
+// epilogue. No smem, no block syncs; four groups run in parallel, one per warp.
+__device__ __forceinline__ void pa_fwht128_warp4(float* v, int lane) {
+    float a, b;
+    a = v[0]; b = v[1]; v[0] = a + b; v[1] = a - b;   // h = 1
+    a = v[2]; b = v[3]; v[2] = a + b; v[3] = a - b;
+    a = v[0]; b = v[2]; v[0] = a + b; v[2] = a - b;   // h = 2
+    a = v[1]; b = v[3]; v[1] = a + b; v[3] = a - b;
+#pragma unroll
+    for (int hh = 1; hh < 32; hh <<= 1) {             // h = 4..64
+#pragma unroll
+        for (int k = 0; k < 4; ++k) {
+            const float other = __shfl_xor_sync(0xffffffffu, v[k], hh);
+            v[k] = (lane & hh) ? (other - v[k]) : (v[k] + other);
+        }
+    }
+}
+
+// minBlocks: turbo4's RAW4 staging is the 3-blocks/SM shape (5b67fbda) - hold ptxas to that register
+// budget so the fused rotations stay spill-free; the other modes (53 KB FP16 staging, 1-2 blocks) get
+// the looser 2-block budget, which also keeps their heavier staging spill-free.
 template <int KV_MODE, bool PF = false, int TIER = 0>
-__global__ void __launch_bounds__(THREADS) prompt_attn_kernel(const float* __restrict__ q, QsaAttnPools p,
+__global__ void __launch_bounds__(THREADS, (KV_MODE == 5 && TIER == kTurbo4) ? 3 : 2) prompt_attn_kernel(const float* __restrict__ q, QsaAttnPools p,
                                                               const int32_t* __restrict__ ids,
                                                               const int32_t* __restrict__ steps, int n_kv_heads,
                                                               int page_size, float scale_log2, float* __restrict__ attn,
-                                                              int cap) {
+                                                              int cap, int fuse_rot) {
     extern __shared__ __align__(16) unsigned char smem_raw[];
     Smem<KV_MODE, PF, TIER>& S = *reinterpret_cast<Smem<KV_MODE, PF, TIER>*>(smem_raw);
     const int qi = blockIdx.x, kvh = blockIdx.y;
@@ -255,21 +287,75 @@ __global__ void __launch_bounds__(THREADS) prompt_attn_kernel(const float* __res
     // q: 12 heads + 4 zero rows, scaled by a power of two that puts its largest value near 2^14 (exact, and the
     // lo halves stay out of FP16's subnormal range), then split into hi + lo halves
     float qm = 0.0f;
-    for (int i = t; i < G * HD; i += THREADS) qm = fmaxf(qm, fabsf(q[i]));
+    float qup, qdown;
+    bool fused = false;
+    if constexpr (KV_MODE == 5) fused = fuse_rot != 0;
+    if (fused) {
+        // STRATA_TURBO_FUSE_ROT: q arrives RAW; forward-rotate each 128-group here, bitwise the rotate128
+        // kernel (x*s1 -> the 7 butterfly stages h=1..64 -> *kInvSqrt128*s2). Warp form: 4 values per
+        // lane, h=1,2 in registers, h=4..64 as shfl_xor(h/4) - the SAME stage sequence and pairings as
+        // the seam kernel's smem butterfly (each output's operation tree is fixed by the sequence, so
+        // the form is bitwise by construction; kv_turbo_parity replays the serial oracle). Four groups
+        // in parallel (one per warp), no smem, no block syncs. Two passes: the power-of-two scale needs
+        // the max over ALL rotated values first; the butterfly is recomputed rather than stored (no
+        // extra smem, the RAW4 occupancy stays). The seam's rotate launch disappears.
+        constexpr float kInvSqrt128 = 0.08838834764831845f;   // kv_turbo.cu's constant, same bits
+        auto rotate4 = [&](const float* qg, float* v) {
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) qm = fmaxf(qm, __shfl_xor_sync(0xffffffffu, qm, o));
-    if (lane == 0) S.qmax[warp] = qm;
-    __syncthreads();
-    qm = fmaxf(fmaxf(S.qmax[0], S.qmax[1]), fmaxf(S.qmax[2], S.qmax[3]));
-    int qe = 0;
-    if (qm > 0.0f) frexpf(qm, &qe);                 // qm < 2^qe
-    const float qup = ldexpf(1.0f, 14 - qe), qdown = ldexpf(scale_log2, qe - 14);
-    for (int i = t; i < 16 * HD; i += THREADS) {
-        const int h = i / HD, d = i % HD;
-        const float x = h < G ? q[(size_t) h * HD + d] * qup : 0.0f;
-        const __half hi = __float2half_rn(x);
-        S.qh[h][d] = hi;
-        S.ql[h][d] = __float2half_rn(x - __half2float(hi));
+            for (int k = 0; k < 4; ++k) v[k] = qg[4 * lane + k] * d_pa_rot_s1[4 * lane + k];
+            pa_fwht128_warp4(v, lane);
+#pragma unroll
+            for (int k = 0; k < 4; ++k) v[k] = v[k] * kInvSqrt128 * d_pa_rot_s2[4 * lane + k];
+        };
+        for (int r = 0; r < (G * 2) / 4; ++r) {
+            const int hg = r * 4 + warp;
+            float v[4];
+            rotate4(q + (size_t) (hg >> 1) * HD + (hg & 1) * 128, v);
+#pragma unroll
+            for (int k = 0; k < 4; ++k) qm = fmaxf(qm, fabsf(v[k]));
+        }
+#pragma unroll
+        for (int o = 16; o > 0; o >>= 1) qm = fmaxf(qm, __shfl_xor_sync(0xffffffffu, qm, o));
+        if (lane == 0) S.qmax[warp] = qm;
+        __syncthreads();
+        qm = fmaxf(fmaxf(S.qmax[0], S.qmax[1]), fmaxf(S.qmax[2], S.qmax[3]));
+        int qe = 0;
+        if (qm > 0.0f) frexpf(qm, &qe);                 // qm < 2^qe
+        qup = ldexpf(1.0f, 14 - qe); qdown = ldexpf(scale_log2, qe - 14);
+        for (int r = 0; r < (G * 2) / 4; ++r) {
+            const int hg = r * 4 + warp, h = hg >> 1, g = hg & 1;
+            float v[4];
+            rotate4(q + (size_t) h * HD + g * 128, v);
+#pragma unroll
+            for (int k = 0; k < 4; ++k) {
+                const float x = v[k] * qup;
+                const int d = g * 128 + 4 * lane + k;
+                const __half hi = __float2half_rn(x);
+                S.qh[h][d] = hi;
+                S.ql[h][d] = __float2half_rn(x - __half2float(hi));
+            }
+        }
+        for (int i = t; i < 4 * HD; i += THREADS) {   // the 4 zero rows, as the unfused split writes them
+            S.qh[G + i / HD][i % HD] = __float2half_rn(0.0f);
+            S.ql[G + i / HD][i % HD] = __float2half_rn(0.0f);
+        }
+    } else {
+        for (int i = t; i < G * HD; i += THREADS) qm = fmaxf(qm, fabsf(q[i]));
+#pragma unroll
+        for (int o = 16; o > 0; o >>= 1) qm = fmaxf(qm, __shfl_xor_sync(0xffffffffu, qm, o));
+        if (lane == 0) S.qmax[warp] = qm;
+        __syncthreads();
+        qm = fmaxf(fmaxf(S.qmax[0], S.qmax[1]), fmaxf(S.qmax[2], S.qmax[3]));
+        int qe = 0;
+        if (qm > 0.0f) frexpf(qm, &qe);                 // qm < 2^qe
+        qup = ldexpf(1.0f, 14 - qe); qdown = ldexpf(scale_log2, qe - 14);
+        for (int i = t; i < 16 * HD; i += THREADS) {
+            const int h = i / HD, d = i % HD;
+            const float x = h < G ? q[(size_t) h * HD + d] * qup : 0.0f;
+            const __half hi = __float2half_rn(x);
+            S.qh[h][d] = hi;
+            S.ql[h][d] = __float2half_rn(x - __half2float(hi));
+        }
     }
     if (t < 16) { S.mrow[t] = -INFINITY; S.lsum[t] = 0.0f; }
 
@@ -666,12 +752,53 @@ __global__ void __launch_bounds__(THREADS) prompt_attn_kernel(const float* __res
     __syncthreads();
     const float l0 = S.lsum[gid], l1 = S.lsum[gid + 8];
     const float i0 = l0 > 0.0f ? 1.0f / l0 : 0.0f, i1 = l1 > 0.0f ? 1.0f / l1 : 0.0f;
+    if (fused) {
+        // STRATA_TURBO_FUSE_ROT piece 2: the inverse rotation in the epilogue, bitwise the seam's
+        // turbo_rotate_inverse128_cuda launch (which the caller skips): *s2 -> the 7 stages ->
+        // *kInvSqrt128*s1. Stage the outputs into the q staging area (qh/ql are dead after the last
+        // chunk's MMA; 16.9 KB >= the 12 KB of floats), butterfly one group per warp, store. Two
+        // block syncs total; the seam's global round trip disappears.
+        constexpr float kInvSqrt128 = 0.08838834764831845f;   // kv_turbo.cu's constant, same bits
+        float* buf = reinterpret_cast<float*>(&S.qh[0][0]);
 #pragma unroll
-    for (int j = 0; j < 8; ++j) {
-        const int d = warp * 64 + j * 8 + 2 * tig;
-        *reinterpret_cast<float2*>(attn + (size_t) gid * HD + d) = make_float2(acc[j][0] * i0, acc[j][1] * i0);
-        if (gid + 8 < G)
-            *reinterpret_cast<float2*>(attn + (size_t) (gid + 8) * HD + d) = make_float2(acc[j][2] * i1, acc[j][3] * i1);
+        for (int j = 0; j < 8; ++j) {
+            const int d = warp * 64 + j * 8 + 2 * tig;
+            buf[(size_t) gid * HD + d] = acc[j][0] * i0;
+            buf[(size_t) gid * HD + d + 1] = acc[j][1] * i0;
+            if (gid + 8 < G) {
+                buf[(size_t) (gid + 8) * HD + d] = acc[j][2] * i1;
+                buf[(size_t) (gid + 8) * HD + d + 1] = acc[j][3] * i1;
+            }
+        }
+        __syncthreads();
+        for (int r = 0; r < (G * 2) / 4; ++r) {
+            const int hg = r * 4 + warp;
+            float* bg = buf + (size_t) (hg >> 1) * HD + (hg & 1) * 128;
+            float v[4];
+#pragma unroll
+            for (int k = 0; k < 4; ++k) v[k] = bg[4 * lane + k] * d_pa_rot_s2[4 * lane + k];
+            pa_fwht128_warp4(v, lane);
+#pragma unroll
+            for (int k = 0; k < 4; ++k) bg[4 * lane + k] = v[k] * kInvSqrt128 * d_pa_rot_s1[4 * lane + k];
+        }
+        __syncthreads();
+#pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            const int d = warp * 64 + j * 8 + 2 * tig;
+            *reinterpret_cast<float2*>(attn + (size_t) gid * HD + d) =
+                make_float2(buf[(size_t) gid * HD + d], buf[(size_t) gid * HD + d + 1]);
+            if (gid + 8 < G)
+                *reinterpret_cast<float2*>(attn + (size_t) (gid + 8) * HD + d) =
+                    make_float2(buf[(size_t) (gid + 8) * HD + d], buf[(size_t) (gid + 8) * HD + d + 1]);
+        }
+    } else {
+#pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            const int d = warp * 64 + j * 8 + 2 * tig;
+            *reinterpret_cast<float2*>(attn + (size_t) gid * HD + d) = make_float2(acc[j][0] * i0, acc[j][1] * i0);
+            if (gid + 8 < G)
+                *reinterpret_cast<float2*>(attn + (size_t) (gid + 8) * HD + d) = make_float2(acc[j][2] * i1, acc[j][3] * i1);
+        }
     }
 }
 
@@ -1620,7 +1747,7 @@ bool launch_i8v3(const float* q, const QsaAttnPools& pools, const int32_t* ids, 
 
 template <int KV_MODE, bool PF = false, int TIER = 0>
 bool launch(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps, int64_t cap,
-            const QsaShapes& s, float* attn, int64_t n_q, cudaStream_t st) {
+            const QsaShapes& s, float* attn, int64_t n_q, cudaStream_t st, int fuse_rot = 0) {
     static bool attr[64] = {};   // per device, as above (per template specialization: its own static)
     int dev = 0;
     cudaGetDevice(&dev);
@@ -1639,7 +1766,7 @@ bool launch(const float* q, const QsaAttnPools& pools, const int32_t* ids, const
         const int64_t nb = n_q - q0 < 65535 ? n_q - q0 : 65535;
         prompt_attn_kernel<KV_MODE, PF, TIER><<<dim3((unsigned) nb, (unsigned) s.n_head_kv), THREADS, bytes, st>>>(
             q + q0 * s.n_head * HD, pools, ids + q0 * cap, steps + q0 * kStepCount, (int) s.n_head_kv,
-            (int) s.page_size, scale_log2, attn + q0 * s.n_head * HD, (int) cap);
+            (int) s.page_size, scale_log2, attn + q0 * s.n_head * HD, (int) cap, fuse_rot);
     }
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
@@ -2655,8 +2782,41 @@ bool qsa_prompt_attn_batch_gated(const float* q, const QsaAttnPools& pools, cons
     return false;
 }
 
+bool qsa_prompt_attn_can_fuse_rot() {
+#if defined(__HIPCC__)
+    return false;
+#else
+    static const bool knob = [] {
+        const char* v = std::getenv("STRATA_TURBO_FUSE_ROT");
+        return v != nullptr && v[0] == '1';
+    }();
+    if (!knob) return false;
+    static const bool off = [] {
+        const char* v = std::getenv("STRATA_PROMPT_ATTN_TURBO");
+        return v != nullptr && v[0] == '0';
+    }();
+    if (off) return false;
+    // the batch's own cc logic, verbatim (STRATA_QSA_WARP can force the Turing path, which does not fuse)
+    static int cc[64] = {};
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { cudaGetLastError(); return false; }
+    if (cc[dev] == 0) {
+        int major = 0, minor = 0;
+        if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess ||
+            cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev) != cudaSuccess) {
+            cudaGetLastError();
+            return false;
+        }
+        const char* w = std::getenv("STRATA_QSA_WARP");
+        const int real_cc = 10 * strata::cc_major_of(major) + strata::cc_minor_of(minor);
+        cc[dev] = w && (!std::strcmp(w, "1") || !std::strcmp(w, "attn")) && real_cc >= 75 ? 75 : real_cc;
+    }
+    return cc[dev] >= 80;
+#endif
+}
+
 bool qsa_prompt_attn_batch(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps,
-                           int64_t cap, const QsaShapes& s, float* attn, int64_t n_q, void* stream) {
+                           int64_t cap, const QsaShapes& s, float* attn, int64_t n_q, void* stream, int fuse_rot) {
     if (n_q <= 0) return true;
     bool volta = false, turing = false, t75 = false;   // per call, from the CURRENT device (a layer split can mix Turing with newer cards)
     {   // sm_75 or newer: the MMA above compiles for both.  sm_80+ runs the cp.async kernel (launch_i8); Turing has
@@ -2715,11 +2875,11 @@ bool qsa_prompt_attn_batch(const float* q, const QsaAttnPools& pools, const int3
         if (off || turing || pools.v_turbo == nullptr) return false;
         prompt_attn_turbo_tables();
         switch (g_kv_turbo_tier) {
-            case kTurbo8:    return launch<5, false, kTurbo8>(q, pools, ids, steps, cap, s, attn, n_q, st);
-            case kTurbo4:    return launch<5, false, kTurbo4>(q, pools, ids, steps, cap, s, attn, n_q, st);
-            case kTurbo3Tcq: return launch<5, false, kTurbo3Tcq>(q, pools, ids, steps, cap, s, attn, n_q, st);
-            case kTurbo2Tcq: return launch<5, false, kTurbo2Tcq>(q, pools, ids, steps, cap, s, attn, n_q, st);
-            case kTurbo1Tcq: return launch<5, false, kTurbo1Tcq>(q, pools, ids, steps, cap, s, attn, n_q, st);
+            case kTurbo8:    return launch<5, false, kTurbo8>(q, pools, ids, steps, cap, s, attn, n_q, st, fuse_rot);
+            case kTurbo4:    return launch<5, false, kTurbo4>(q, pools, ids, steps, cap, s, attn, n_q, st, fuse_rot);
+            case kTurbo3Tcq: return launch<5, false, kTurbo3Tcq>(q, pools, ids, steps, cap, s, attn, n_q, st, fuse_rot);
+            case kTurbo2Tcq: return launch<5, false, kTurbo2Tcq>(q, pools, ids, steps, cap, s, attn, n_q, st, fuse_rot);
+            case kTurbo1Tcq: return launch<5, false, kTurbo1Tcq>(q, pools, ids, steps, cap, s, attn, n_q, st, fuse_rot);
             default: return false;
         }
     }
