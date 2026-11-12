@@ -95,6 +95,10 @@ __device__ float d_tq2_cb[256] = {0};
 __device__ float d_tq2_cb_v[256] = {0};
 __device__ float d_tq1_cb[256] = {0};
 __device__ float d_tq1_cb_v[256] = {0};
+// the rotation scales for the fused inverse rotation (STRATA_TURBO_FUSE_ROT, Task 8 piece 3): the SAME
+// constexpr arrays the rotate128 kernel uploads, as __device__ globals (per-lane indices, L1 not constant)
+__device__ float d_da_rot_s1[128] = {0};
+__device__ float d_da_rot_s2[128] = {0};
 void turbo_attn_tables() {
     static bool done = false;
     if (done) return;
@@ -106,6 +110,8 @@ void turbo_attn_tables() {
     cudaMemcpyToSymbol(d_tq2_cb_v, kTurbo2TcqCodebookV, sizeof(kTurbo2TcqCodebookV));
     cudaMemcpyToSymbol(d_tq1_cb, kTurbo1TcqCodebook, sizeof(kTurbo1TcqCodebook));
     cudaMemcpyToSymbol(d_tq1_cb_v, kTurbo1TcqCodebookV, sizeof(kTurbo1TcqCodebookV));
+    cudaMemcpyToSymbol(d_da_rot_s1, kTurboWhtS1, sizeof(kTurboWhtS1));
+    cudaMemcpyToSymbol(d_da_rot_s2, kTurboWhtS2, sizeof(kTurboWhtS2));
     done = true;
 }
 
@@ -866,10 +872,34 @@ __global__ void __launch_bounds__(THREADS) attn_chunk_rows_pre75_kernel(
 }
 #endif  // STRATA_ATTN_PRE75_BUILT
 
+// The fused inverse rotation's store (STRATA_TURBO_FUSE_ROT, Task 8 piece 3): the seam's
+// turbo_rotate_inverse128_cuda launch folded into the merge epilogue. One block per (head, query),
+// HD=256 threads = the head's two 128-groups; the smem butterfly runs the rotate128 kernel's exact
+// stage order and pairings (bitwise), inverse direction: *s2 -> stages -> *kInvSqrt128*s1.
+// fuse_rot=0 keeps the plain store. The branch is block-uniform, so the syncs are safe.
+__device__ __forceinline__ void da_merge_store(float* __restrict__ attn, size_t off, float val, int d, int fuse_rot) {
+    if (!fuse_rot) { attn[off] = val; return; }
+    __shared__ float buf[HD];
+    const int e = d & 127;
+    buf[d] = val * d_da_rot_s2[e];
+    __syncthreads();
+    for (int h = 1; h < 128; h *= 2) {
+        if (e < 64) {
+            const int j = (e / h) * (2 * h) + (e % h);
+            const int b0 = (d & 128) + j;
+            const float a = buf[b0], b = buf[b0 + h];
+            buf[b0] = a + b; buf[b0 + h] = a - b;
+        }
+        __syncthreads();
+    }
+    attn[off] = buf[d] * 0.08838834764831845f * d_da_rot_s1[e];   // kInvSqrt128, kv_turbo.cu's constant
+}
+
 __global__ void __launch_bounds__(HD) attn_merge_kernel(const float* __restrict__ part_acc,
                                                         const float* __restrict__ part_m,
                                                         const float* __restrict__ part_l, int n_chunks,
-                                                        float* __restrict__ attn, long long scratch_stride = 0) {
+                                                        float* __restrict__ attn, long long scratch_stride = 0,
+                                                        int fuse_rot = 0) {
     part_acc += (size_t) blockIdx.y * (size_t) scratch_stride;
     part_m += (size_t) blockIdx.y * (size_t) scratch_stride;
     part_l += (size_t) blockIdx.y * (size_t) scratch_stride;
@@ -888,7 +918,7 @@ __global__ void __launch_bounds__(HD) attn_merge_kernel(const float* __restrict_
         L = fmaf(part_l[slot * G + hl], w, L);
         acc = fmaf(part_acc[((size_t) slot * G + hl) * HD + d], w, acc);
     }
-    attn[(size_t) h * HD + d] = L > 0.0f ? acc / L : 0.0f;
+    da_merge_store(attn, (size_t) h * HD + d, L > 0.0f ? acc / L : 0.0f, d, fuse_rot);
 }
 
 // attn_merge_kernel's arithmetic in the same chunk order, with two changes that leave every output bit as it was
@@ -945,7 +975,8 @@ __global__ void __launch_bounds__(HD) attn_merge_v2_kernel(const float* __restri
                                                            const float* __restrict__ part_m,
                                                            const float* __restrict__ part_l, int n_chunks,
                                                            const int32_t* __restrict__ steps,
-                                                           float* __restrict__ attn, long long scratch_stride = 0) {
+                                                           float* __restrict__ attn, long long scratch_stride = 0,
+                                                           int fuse_rot = 0) {
     part_acc += (size_t) blockIdx.y * (size_t) scratch_stride;
     part_m += (size_t) blockIdx.y * (size_t) scratch_stride;
     part_l += (size_t) blockIdx.y * (size_t) scratch_stride;
@@ -968,7 +999,7 @@ __global__ void __launch_bounds__(HD) attn_merge_v2_kernel(const float* __restri
     float L = 0.0f, acc = 0.0f;
     for (int c0 = 0; c0 < n_full; c0 += U) merge_sum_block<U, false>(pm, pl, pa, c0, n_act, M, L, acc);
     if (n_full < n_act) merge_sum_block<U, true>(pm, pl, pa, n_full, n_act, M, L, acc);
-    attn[(size_t) h * HD + d] = L > 0.0f ? acc / L : 0.0f;
+    da_merge_store(attn, (size_t) h * HD + d, L > 0.0f ? acc / L : 0.0f, d, fuse_rot);
 }
 
 #if defined(STRATA_HIP_GFX906)
@@ -1119,12 +1150,14 @@ int attn_merge_v2() {
 
 // the merge of `n_q` queries' partials: v2 = 0 attn_merge_kernel, 1 attn_merge_v2_kernel (bitwise the same output)
 void launch_merge(int v2, const float* part_acc, const float* part_m, const float* part_l, int n_chunks,
-                  const int32_t* steps, float* attn, long long stride, unsigned n_head, unsigned n_q, cudaStream_t st) {
+                  const int32_t* steps, float* attn, long long stride, unsigned n_head, unsigned n_q, cudaStream_t st,
+                  int fuse_rot = 0) {
+    if (fuse_rot) turbo_attn_tables();   // the rotation scales; the chunk pass uploads them too, but merge-only callers may not run it
     if (v2)
         attn_merge_v2_kernel<kMergeU><<<dim3(n_head, n_q), HD, 0, st>>>(part_acc, part_m, part_l, n_chunks, steps,
-                                                                         attn, stride);
+                                                                        attn, stride, fuse_rot);
     else
-        attn_merge_kernel<<<dim3(n_head, n_q), HD, 0, st>>>(part_acc, part_m, part_l, n_chunks, attn, stride);
+        attn_merge_kernel<<<dim3(n_head, n_q), HD, 0, st>>>(part_acc, part_m, part_l, n_chunks, attn, stride, fuse_rot);
 }
 
 // qsa_decode_attn_batch's chunk pass: `n_q` queries' partials into `scratch` (one stride each).  `kernel` < 0 is the
@@ -1245,19 +1278,21 @@ void launch_chunks_batch(const float* q, const QsaAttnPools& pools, const int32_
 
 // qsa_decode_attn_batch's merge pass over the partials launch_chunks_batch wrote; `v2` names the merge kernel
 void launch_merge_batch(const int32_t* steps, int64_t cap, const QsaShapes& s, const float* scratch, float* attn,
-                        int64_t n_q, int v2, cudaStream_t st) {
+                        int64_t n_q, int v2, cudaStream_t st, int fuse_rot = 0) {
     const int n_chunks = (int) ((cap + CHUNK - 1) / CHUNK);
     const long long stride = (long long) qsa_decode_attn_scratch_floats(cap, s);
     const float* part_acc = scratch;
     const float* part_m = scratch + (size_t) n_chunks * s.n_head * HD;
     const float* part_l = part_m + (size_t) n_chunks * s.n_head;
-    launch_merge(v2, part_acc, part_m, part_l, n_chunks, steps, attn, stride, (unsigned) s.n_head, (unsigned) n_q, st);
+    launch_merge(v2, part_acc, part_m, part_l, n_chunks, steps, attn, stride, (unsigned) s.n_head, (unsigned) n_q, st,
+                 fuse_rot);
 }
 
 }  // namespace
 
 void qsa_decode_attn_batch(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps,
-                           int64_t cap, const QsaShapes& s, float* scratch, float* attn, int64_t n_q, void* stream) {
+                           int64_t cap, const QsaShapes& s, float* scratch, float* attn, int64_t n_q, void* stream,
+                           int fuse_rot) {
     if (n_q <= 0) return;
     if (s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 || !scratch || !ids || !steps ||
         !pools.page_table || n_q > 65535) {
@@ -1266,7 +1301,7 @@ void qsa_decode_attn_batch(const float* q, const QsaAttnPools& pools, const int3
     }
     cudaStream_t st = (cudaStream_t) stream;
     launch_chunks_batch(q, pools, ids, steps, cap, s, scratch, n_q, st, -1);
-    launch_merge_batch(steps, cap, s, scratch, attn, n_q, attn_merge_v2(), st);
+    launch_merge_batch(steps, cap, s, scratch, attn, n_q, attn_merge_v2(), st, fuse_rot);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
         std::fprintf(stderr, "qsa_decode_attn_batch: %s\n", cudaGetErrorString(e));
@@ -1436,7 +1471,7 @@ uint64_t qsa_decode_attn_scratch_floats(int64_t cap, const QsaShapes& s) {
 }
 
 void qsa_decode_attn_step(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* step,
-                          int64_t cap, const QsaShapes& s, float* scratch, float* attn, void* stream) {
+                          int64_t cap, const QsaShapes& s, float* scratch, float* attn, void* stream, int fuse_rot) {
     if (s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 || !scratch || !ids || !step ||
         !pools.page_table) {
         std::fprintf(stderr, "qsa_decode_attn: unsupported geometry or missing buffers\n");
@@ -1494,7 +1529,8 @@ void qsa_decode_attn_step(const float* q, const QsaAttnPools& pools, const int32
     else
         STRATA_ATTN_CHUNK(0)<<<grid, THREADS, 0, st>>>(q, pools, ids, step, (int) s.n_head_kv, (int) s.page_size,
                                                         scale, part_acc, part_m, part_l, n_chunks, 0, 0);
-    launch_merge(attn_merge_v2(), part_acc, part_m, part_l, n_chunks, step, attn, 0, (unsigned) s.n_head, 1u, st);
+    launch_merge(attn_merge_v2(), part_acc, part_m, part_l, n_chunks, step, attn, 0, (unsigned) s.n_head, 1u, st,
+                 fuse_rot);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
         std::fprintf(stderr, "qsa_decode_attn: %s\n", cudaGetErrorString(e));
@@ -1522,18 +1558,30 @@ void qsa_decode_attn_chunks_only(const float* q, const QsaAttnPools& pools, cons
 }
 
 void qsa_decode_attn_merge_only(const int32_t* steps, int64_t cap, const QsaShapes& s, const float* scratch,
-                                float* attn, int64_t n_q, int v2, void* stream) {
+                                float* attn, int64_t n_q, int v2, void* stream, int fuse_rot) {
     if (n_q <= 0 || n_q > 65535 || s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 || !scratch ||
         (v2 != 0 && v2 != 1) || !steps || !attn) {
         std::fprintf(stderr, "qsa_decode_attn_merge_only: unsupported geometry or missing buffers\n");
         std::exit(1);
     }
-    launch_merge_batch(steps, cap, s, scratch, attn, n_q, v2, (cudaStream_t) stream);
+    launch_merge_batch(steps, cap, s, scratch, attn, n_q, v2, (cudaStream_t) stream, fuse_rot);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
         std::fprintf(stderr, "qsa_decode_attn_merge_only: %s\n", cudaGetErrorString(e));
         std::exit(1);
     }
+}
+
+bool qsa_decode_attn_can_fuse_rot() {
+#if defined(__HIPCC__)
+    return false;
+#else
+    static const bool knob = [] {
+        const char* v = std::getenv("STRATA_TURBO_FUSE_ROT");
+        return v != nullptr && v[0] == '1';
+    }();
+    return knob;
+#endif
 }
 
 }  // namespace strata::kernels

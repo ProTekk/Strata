@@ -46,12 +46,20 @@ static_assert(sizeof(QsaAttnPoolsRows) <= 2048, "sm_86 4KB kernel param limit");
 uint64_t qsa_decode_attn_scratch_floats(int64_t cap, const QsaShapes& s);
 
 void qsa_decode_attn_step(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* step,
-                          int64_t cap, const QsaShapes& s, float* scratch, float* attn, void* stream);
+                          int64_t cap, const QsaShapes& s, float* scratch, float* attn, void* stream, int fuse_rot = 0);
 
 /// Plan v0.3 P5: `n_q` queries at once, each with its own selection: q [n_q, n_head, 256], ids [n_q, cap], steps
 /// [n_q, kStepCount], attn [n_q, n_head, 256]; scratch is `n_q` times the single-query size.
+/// fuse_rot=1 (STRATA_TURBO_FUSE_ROT, turbo pools): the merge epilogue inverse-rotates the output (bitwise
+/// the seam's turbo_rotate_inverse128_cuda) - the caller must skip that seam. q arrives pre-rotated as before.
 void qsa_decode_attn_batch(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps,
-                           int64_t cap, const QsaShapes& s, float* scratch, float* attn, int64_t n_q, void* stream);
+                           int64_t cap, const QsaShapes& s, float* scratch, float* attn, int64_t n_q, void* stream,
+                           int fuse_rot = 0);
+
+/// STRATA_TURBO_FUSE_ROT=1 on CUDA: the decode seams may pass fuse_rot=1 to step/batch and skip their
+/// inverse-rotation launch - ONLY when that call is the one that runs (fast path, not the gather/short
+/// fallbacks, not the split path, no dump); those keep the seam.
+bool qsa_decode_attn_can_fuse_rot();
 
 /// Up to this many queries of different slots in one qsa_decode_attn_slots call.
 constexpr int kQsaAttnMaxSlots = 8;
@@ -78,7 +86,7 @@ void qsa_decode_attn_chunks_only(const float* q, const QsaAttnPools& pools, cons
                                  int64_t cap, const QsaShapes& s, float* scratch, int64_t n_q, int daily_chunk,
                                  void* stream);
 void qsa_decode_attn_merge_only(const int32_t* steps, int64_t cap, const QsaShapes& s, const float* scratch,
-                                float* attn, int64_t n_q, int v2, void* stream);
+                                float* attn, int64_t n_q, int v2, void* stream, int fuse_rot = 0);
 /// qsa_decode_attn_batch for up to kAttnRowsMax queries of DIFFERENT sequences (batch slots), query z attending
 /// over rows.p[z] - one launch instead of one per query, the same per-query arithmetic (bit-identical outputs).
 void qsa_decode_attn_batch_rows(const float* q, const QsaAttnPoolsRows& rows, const int32_t* ids, const int32_t* steps,
