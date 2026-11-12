@@ -1,0 +1,102 @@
+Test project /home/jacob/strata-tq-port/build-parity
+      Start  13: prefill_plan_test
+ 1/47 Test  #13: prefill_plan_test ................   Passed    0.00 sec
+      Start  15: qsa_two_pass_test
+ 2/47 Test  #15: qsa_two_pass_test ................   Passed    1.84 sec
+      Start  16: qsa_two_pass_status_test
+ 3/47 Test  #16: qsa_two_pass_status_test .........   Passed    0.02 sec
+      Start  17: routed_stream_test
+ 4/47 Test  #17: routed_stream_test ...............   Passed    0.07 sec
+      Start  24: qsa_prompt_attn_parity
+ 5/47 Test  #24: qsa_prompt_attn_parity ...........   Passed   17.76 sec
+      Start  25: qsa_topk_active_parity
+ 6/47 Test  #25: qsa_topk_active_parity ...........   Passed    0.84 sec
+      Start  26: qsa_slots_parity
+ 7/47 Test  #26: qsa_slots_parity .................   Passed    3.53 sec
+      Start  27: qsa_slots_parity_lanecell
+ 8/47 Test  #27: qsa_slots_parity_lanecell ........   Passed    3.51 sec
+      Start  28: qsa_merge_daily_parity_default
+ 9/47 Test  #28: qsa_merge_daily_parity_default ...   Passed    1.56 sec
+      Start  29: qsa_merge_daily_parity_daily
+10/47 Test  #29: qsa_merge_daily_parity_daily .....   Passed    1.45 sec
+      Start  30: qsa_scores_parity
+11/47 Test  #30: qsa_scores_parity ................   Passed    1.40 sec
+      Start  31: qsa_two_pass_parity
+12/47 Test  #31: qsa_two_pass_parity ..............   Passed    2.91 sec
+      Start  32: qsa_select_bench
+13/47 Test  #32: qsa_select_bench .................   Passed    0.32 sec
+      Start  33: qsa_select_bench_fp32_tiled
+14/47 Test  #33: qsa_select_bench_fp32_tiled ......   Passed    0.36 sec
+      Start  64: gdn_rec_parity
+15/47 Test  #64: gdn_rec_parity ...................   Passed    0.96 sec
+      Start  65: gdn_rec_parity_selftest_frag
+16/47 Test  #65: gdn_rec_parity_selftest_frag .....   Passed    0.18 sec
+      Start  66: gdn_harness_smoke
+17/47 Test  #66: gdn_harness_smoke ................   Passed    0.34 sec
+      Start  72: hc_q8_stream
+18/47 Test  #72: hc_q8_stream .....................   Passed    0.19 sec
+      Start  77: verify_parity
+19/47 Test  #77: verify_parity ....................   Passed    0.22 sec
+      Start  79: gdn_parity
+20/47 Test  #79: gdn_parity .......................   Passed    0.54 sec
+      Start  80: gdn_parity_split
+21/47 Test  #80: gdn_parity_split .................   Passed    0.42 sec
+      Start  81: gdn_chunk_parity
+22/47 Test  #81: gdn_chunk_parity .................   Passed   10.89 sec
+      Start  84: spec_verify_parity
+23/47 Test  #84: spec_verify_parity ...............   Passed    2.78 sec
+      Start  95: kv_steps_parity
+24/47 Test  #95: kv_steps_parity ..................   Passed    0.17 sec
+      Start 105: qsa_parity
+25/47 Test #105: qsa_parity .......................   Passed    0.39 sec
+      Start 106: qsa_topk_parity
+26/47 Test #106: qsa_topk_parity ..................   Passed    0.67 sec
+      Start 107: qsa_topk_parity_reg_always
+27/47 Test #107: qsa_topk_parity_reg_always .......   Passed    0.68 sec
+      Start 110: kv_q8_parity
+28/47 Test #110: kv_q8_parity .....................   Passed    0.19 sec
+      Start 111: kv_stream_parity
+29/47 Test #111: kv_stream_parity .................   Passed    4.75 sec
+      Start 112: kv_window_parity
+30/47 Test #112: kv_window_parity .................   Passed    4.38 sec
+      Start 113: kv_hybrid_parity
+31/47 Test #113: kv_hybrid_parity .................   Passed    0.26 sec
+      Start 114: kv_q4_parity
+32/47 Test #114: kv_q4_parity .....................   Passed    0.16 sec
+      Start 115: kv_turbo_parity
+33/47 Test #115: kv_turbo_parity ..................   Passed    1.59 sec
+      Start 116: verify_batch_parity
+34/47 Test #116: verify_batch_parity ..............   Passed    0.17 sec
+      Start 123: conversation_copy_streams_test
+35/47 Test #123: conversation_copy_streams_test ...   Passed    0.18 sec
+      Start 137: kva_test
+36/47 Test #137: kva_test .........................   Passed    0.02 sec
+      Start 154: draft_kv_plan_test
+37/47 Test #154: draft_kv_plan_test ...............   Passed    0.00 sec
+      Start 188: prefill_fused_moe_test
+38/47 Test #188: prefill_fused_moe_test ...........   Passed    1.77 sec
+      Start 189: prefill_fused_iq_test
+39/47 Test #189: prefill_fused_iq_test ............   Passed   58.90 sec
+      Start 190: prefill_fused_iq_test_q2n
+40/47 Test #190: prefill_fused_iq_test_q2n ........   Passed    9.84 sec
+      Start 191: prefill_fused_iq_test_nt256
+41/47 Test #191: prefill_fused_iq_test_nt256 ......   Passed   59.01 sec
+      Start 192: prefill_fused_iq_test_f16
+42/47 Test #192: prefill_fused_iq_test_f16 ........   Passed   59.35 sec
+      Start 193: prefill_fused_iq_test_ws
+43/47 Test #193: prefill_fused_iq_test_ws .........***Skipped   0.15 sec
+      Start 194: prefill_mmq_v31_test
+44/47 Test #194: prefill_mmq_v31_test .............   Passed   44.83 sec
+      Start 195: prefill_mmq_scatter_test
+45/47 Test #195: prefill_mmq_scatter_test .........   Passed    0.75 sec
+      Start 196: prefill_iq4_w4a8_test
+46/47 Test #196: prefill_iq4_w4a8_test ............   Passed    1.96 sec
+      Start 197: prefill_mmq_kquant_test
+47/47 Test #197: prefill_mmq_kquant_test ..........   Passed    3.83 sec
+
+100% tests passed, 0 tests failed out of 47
+
+Total Test time (real) = 306.09 sec
+
+The following tests did not run:
+	193 - prefill_fused_iq_test_ws (Skipped)
