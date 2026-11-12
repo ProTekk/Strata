@@ -1,0 +1,10 @@
+{
+ "tag": "tg_on",
+ "env_fuse": "1",
+ "prompt_n": 7,
+ "tg": 66.3,
+ "drafts": [
+  40,
+  24
+ ]
+}
