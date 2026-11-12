@@ -2379,11 +2379,15 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 if (!native_of(wq, v.name("attn_q.weight"), err) || !native_of(wk, v.name("attn_k.weight"), err) ||
                     !native_of(wv, v.name("attn_v.weight"), err) || !native_of(wo, v.name("attn_output.weight"), err))
                     return false;
+                // STRATA_TURBO_FUSE_ROT piece 4: the q norm+rope launch forward-rotates qcur; the forward
+                // seams below skip their launch (kcur / qidx keep theirs)
+                const bool fuse_fwd = st.kv_turbo && qsa_decode_attn_can_fuse_rot() && native_rope_enabled() &&
+                                      native_norm_rope_usable((int) HD, (int) s.n_rot);
                 auto norm_rope_on = [&](float* data, const WeightRef* norm, int rows, int cols, const int32_t* pos,
-                                        cudaStream_t sx) {
+                                        cudaStream_t sx, int fuse_rot = 0) {
                     if (native_qsa_enabled()) native_qsa_rms_norm_weighted(data, (const float*) norm->data, data, cols, rows, EPS, sx);
                     else rms_norm_weighted(data, (const float*) norm->data, rows, cols, EPS, sx);
-                    if (native_rope_enabled()) native_rope_apply(data, data, rows, cols, (int) s.n_rot, rope_scaling(), pos, sx);
+                    if (native_rope_enabled()) native_rope_apply(data, data, rows, cols, (int) s.n_rot, rope_scaling(), pos, sx, fuse_rot);
                     else rope_neox_apply(data, data, rows, cols, (int) s.n_rot, st.cos_tab, st.sin_tab, pos, sx);
                 };
                 // #783 PR-f (stuchapin909): the per-head RMSNorm and the rope in one launch, bit-identical to the pair
@@ -2425,9 +2429,9 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                 (int) (NH * 2 * HD), n, df_side_[0]);
                     copy_rows_strided(qcur_ + tb * NH * HD, qfull_ + tb * NH * 2 * HD, (int64_t) n * NH, HD, 2 * HD,
                                       df_side_[0]);
-                    norm_rope_on(qcur_ + tb * NH * HD, wqn, (int) (n * NH), (int) HD, pos_ + tb * NH, df_side_[0]);
+                    norm_rope_on(qcur_ + tb * NH * HD, wqn, (int) (n * NH), (int) HD, pos_ + tb * NH, df_side_[0], fuse_fwd ? 1 : 0);
                     if (st.kv_rot) fwht256_inplace_cuda(qcur_ + tb * NH * HD, (int64_t) n * NH, df_side_[0]);   // <Hq, Hk> = <q, k>
-                    if (st.kv_turbo) turbo_rotate_forward128_cuda(qcur_ + tb * NH * HD, qcur_ + tb * NH * HD, (int64_t) n * NH * 2, df_side_[0]);
+                    if (st.kv_turbo && !fuse_fwd) turbo_rotate_forward128_cuda(qcur_ + tb * NH * HD, qcur_ + tb * NH * HD, (int64_t) n * NH * 2, df_side_[0]);
                     fork(1);
                     bf16_gemv_fp32_mmvf_multi(mixed_ + tb * N, N, (const uint16_t*) wiq->data, qidx_ + tb * IQ * ID,
                                               IQ * ID, N, IQ * ID, n, df_side_[1]);
@@ -2439,13 +2443,13 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 // attention's projections; =2 also the queries' chain on a second branch.  Each step below is
                 // the in-line code with its stream as a parameter; with the switch off they run on cs in the same order
                 // as before (STRATA_DF_BRANCH, the same idea for fewer of these steps, is off whenever this is on).
-                auto norm_rope_s = [&](float* data, const WeightRef* norm, int rows, int cols, const int32_t* pos, cudaStream_t ns) {
+                auto norm_rope_s = [&](float* data, const WeightRef* norm, int rows, int cols, const int32_t* pos, cudaStream_t ns, int fuse_rot = 0) {
                     if (fuse_nr && native_norm_rope_usable(cols, (int) s.n_rot)) {
                         native_qsa_rms_norm_rope(data, cols, (const float*) norm->data, data, rows, cols, (int) s.n_rot, EPS,
-                                                 rope_scaling(), pos, ns);
+                                                 rope_scaling(), pos, ns, fuse_rot);
                         return;
                     }
-                    norm_rope_on(data, norm, rows, cols, pos, ns);
+                    norm_rope_on(data, norm, rows, cols, pos, ns, fuse_rot);
                 };
                 auto idx_key = [&](cudaStream_t ns) {
                     if (qb) bf16_gemv_fp32_mmvf_multi(mixed_ + tb * N, N, (const uint16_t*) wik->data, idx_raw + tb * ID, ID, N, ID, n, ns);
@@ -2657,29 +2661,30 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                         if (fuse_nr) {   // the q/gate split reads q straight out of the q|gate rows (stride 2 * HD)
                             native_qsa_rms_norm_rope(qfull_ + tb * NH * 2 * HD, (int) (2 * HD), (const float*) wqn->data,
                                                      qcur_ + tb * NH * HD, (int) (n * NH), (int) HD, (int) s.n_rot, EPS,
-                                                     rope_scaling(), pos_ + tb * NH, ns);
+                                                     rope_scaling(), pos_ + tb * NH, ns, fuse_fwd ? 1 : 0);
                         } else {
                             copy_rows_strided(qcur_ + tb * NH * HD, qfull_ + tb * NH * 2 * HD, (int64_t) n * NH, HD, 2 * HD, ns);
-                            norm_rope_s(qcur_ + tb * NH * HD, wqn, (int) (n * NH), (int) HD, pos_ + tb * NH, ns);
+                            norm_rope_s(qcur_ + tb * NH * HD, wqn, (int) (n * NH), (int) HD, pos_ + tb * NH, ns, fuse_fwd ? 1 : 0);
                         }
                         if (st.kv_rot) fwht256_inplace_cuda(qcur_ + tb * NH * HD, (int64_t) n * NH, ns);   // <Hq, Hk> = <q, k>
-                        if (st.kv_turbo) turbo_rotate_forward128_cuda(qcur_ + tb * NH * HD, qcur_ + tb * NH * HD, (int64_t) n * NH * 2, ns);
+                        if (st.kv_turbo && !fuse_fwd) turbo_rotate_forward128_cuda(qcur_ + tb * NH * HD, qcur_ + tb * NH * HD, (int64_t) n * NH * 2, ns);
                     } else {
                         for (int t = tb; t < te; ++t) {
                             float* qc = qcur_ + t * NH * HD;
                             if (fuse_nr) {
                                 native_qsa_rms_norm_rope(qfull_ + t * NH * 2 * HD, (int) (2 * HD), (const float*) wqn->data, qc,
-                                                         (int) NH, (int) HD, (int) s.n_rot, EPS, rope_scaling(), pos_ + t * NH, ns);
+                                                         (int) NH, (int) HD, (int) s.n_rot, EPS, rope_scaling(), pos_ + t * NH, ns,
+                                                         fuse_fwd ? 1 : 0);
                             } else {
                                 if (cudaMemcpy2DAsync(qc, (size_t) HD * 4, qfull_ + t * NH * 2 * HD, (size_t) HD * 2 * 4,
                                                       (size_t) HD * 4, (size_t) NH, cudaMemcpyDeviceToDevice, ns) != cudaSuccess) {
                                     err = "verify: the q/gate split failed";
                                     return false;
                                 }
-                                norm_rope_s(qc, wqn, (int) NH, (int) HD, pos_ + t * NH, ns);
+                                norm_rope_s(qc, wqn, (int) NH, (int) HD, pos_ + t * NH, ns, fuse_fwd ? 1 : 0);
                             }
                             if (st.kv_rot) fwht256_inplace_cuda(qc, NH, ns);   // <Hq, Hk> = <q, k>
-                            if (st.kv_turbo) turbo_rotate_forward128_cuda(qc, qc, NH * 2, ns);
+                            if (st.kv_turbo && !fuse_fwd) turbo_rotate_forward128_cuda(qc, qc, NH * 2, ns);
                         }
                     }
                     return true;
