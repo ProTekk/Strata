@@ -24,6 +24,7 @@
 // SOFTWARE.
 #include "strata/kernels/native_rope.hpp"
 #include "strata/kernels/mrope.hpp"
+#include "strata/kernels/kv_turbo_tables.hpp"
 #include <cuda_runtime.h>
 #include <atomic>
 #include <cmath>
@@ -35,6 +36,42 @@
 namespace strata::kernels {
 namespace {
 std::atomic<bool> enabled{false};
+// STRATA_TURBO_FUSE_ROT piece 4: the forward rotation's scales, this TU's __device__ copies of the
+// SAME constexpr arrays the rotate128 kernel uploads (per-lane indices, L1 not constant cache).
+__device__ float d_nr_rot_s1[128] = {0};
+__device__ float d_nr_rot_s2[128] = {0};
+void nr_rot_tables() {
+    static bool done = false;
+    if (done) return;
+    cudaMemcpyToSymbol(d_nr_rot_s1, kTurboWhtS1, sizeof(kTurboWhtS1));
+    cudaMemcpyToSymbol(d_nr_rot_s2, kTurboWhtS2, sizeof(kTurboWhtS2));
+    done = true;
+}
+// The FWHT-128 butterfly, warp form with 8 values per lane (elements 8*lane+k): h=1,2,4 in registers,
+// h=8..64 as shfl_xor(h/8). The SAME 7-stage sequence and pairings as the rotate128 kernel's smem
+// butterfly - bitwise by construction. A 256-dim row's two 128-groups ride lanes 0-15 / 16-31, and
+// xor <= 8 never crosses that boundary, so one warp rotates the whole row with no smem, no syncs.
+__device__ __forceinline__ void nr_fwht_warp8(float* v, int lane) {
+#pragma unroll
+    for (int h = 1; h < 8; h *= 2) {
+#pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            if ((k & h) == 0) {
+                const float a = v[k], b = v[k + h];
+                v[k] = a + b; v[k + h] = a - b;
+            }
+        }
+    }
+#pragma unroll
+    for (int hh = 1; hh < 16; hh <<= 1) {
+#pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            const float other = __shfl_xor_sync(0xffffffffu, v[k], hh);
+            v[k] = (lane & hh) ? (other - v[k]) : (v[k] + other);
+        }
+    }
+}
+constexpr float nrInvSqrt128 = 0.08838834764831845f;   // kv_turbo.cu's kInvSqrt128, same bits
 bool overlaps(const void* a, size_t an, const void* b, size_t bn) {
     auto x = reinterpret_cast<uintptr_t>(a), y = reinterpret_cast<uintptr_t>(b);
     return x <= y ? y - x < an : x - y < bn;
@@ -45,7 +82,8 @@ bool overlaps(const void* a, size_t an, const void* b, size_t bn) {
 template <bool TAB>
 __global__ void apply(const float* x, float* out, int rows, int width,
                       int n_rot, float theta_scale, float freq_scale, float corr_low, float corr_high,
-                      float ext_factor, float mscale, const int* positions, const int32_t* mtab, RopeTab rt) {
+                      float ext_factor, float mscale, const int* positions, const int32_t* mtab, RopeTab rt,
+                      int fuse_rot) {
     const int row = blockIdx.y;
     const int pair = blockIdx.x * blockDim.x + threadIdx.x;
     if (row >= rows || pair >= width / 2) return;
@@ -65,6 +103,21 @@ __global__ void apply(const float* x, float* out, int rows, int width,
     const float a = x[start + pair], b = x[start + pair + n_rot / 2];
     out[start + pair] = a * c - b * s;
     out[start + pair + n_rot / 2] = a * s + b * c;
+    // STRATA_TURBO_FUSE_ROT piece 4: the forward rotation in the epilogue of the 32-thread in-place
+    // variant (the decode seams' shape: x == out, width 256, n_rot 64 - every lane took the rope
+    // branch above, none returned early). The non-rope dims are already in the buffer, normed by
+    // the preceding RMS kernel; the warp reads the whole row back (L1-hot), rotates, writes it.
+    if (fuse_rot && blockDim.x == 32 && width == 256) {
+        __syncwarp();
+        const int lane = threadIdx.x;
+        float* rowp = out + start;
+        float v[8];
+#pragma unroll
+        for (int k = 0; k < 8; ++k) v[k] = rowp[8 * lane + k] * d_nr_rot_s1[(8 * lane + k) & 127];
+        nr_fwht_warp8(v, lane);
+#pragma unroll
+        for (int k = 0; k < 8; ++k) rowp[8 * lane + k] = v[k] * nrInvSqrt128 * d_nr_rot_s2[(8 * lane + k) & 127];
+    }
 }
 
 template <bool TAB>
@@ -72,7 +125,7 @@ __global__ void norm_rope_kernel(const float* x, int in_stride, const float* __r
                                  int n_cols, int n_rot, float epsilon, float theta_scale,
                                  float freq_scale, float corr_low, float corr_high,
                                  float ext_factor, float mscale, const int* positions,
-                                 const int32_t* mtab, RopeTab rt) {
+                                 const int32_t* mtab, RopeTab rt, int fuse_rot) {
     const int tid = threadIdx.x;
     const int row = blockIdx.x;
     const float* in_row = x + size_t(row) * in_stride;
@@ -126,6 +179,27 @@ __global__ void norm_rope_kernel(const float* x, int in_stride, const float* __r
 #else
         out_row[pair + half_rot] = fmaf(a, s, bc);
 #endif
+    }
+    // STRATA_TURBO_FUSE_ROT piece 4: the forward rotation in the epilogue (256 threads = the row's
+    // two 128-groups; n_cols 256). The outputs above are L1-hot; stage them, butterfly in the
+    // rotate128 kernel's exact stage order (forward: *s1 -> stages -> *kInvSqrt128*s2), store.
+    if (fuse_rot && n_cols == 256) {
+        __shared__ float rbuf[256];
+        const int tid2 = threadIdx.x;
+        __syncthreads();
+        rbuf[tid2] = out_row[tid2] * d_nr_rot_s1[tid2 & 127];
+        __syncthreads();
+        const int e = tid2 & 127, gbase = tid2 & 128;
+        for (int h = 1; h < 128; h *= 2) {
+            if (e < 64) {
+                const int j = (e / h) * (2 * h) + (e % h);
+                const int b0 = gbase + j;
+                const float a = rbuf[b0], b = rbuf[b0 + h];
+                rbuf[b0] = a + b; rbuf[b0 + h] = a - b;
+            }
+            __syncthreads();
+        }
+        out_row[tid2] = rbuf[tid2] * nrInvSqrt128 * d_nr_rot_s2[e];
     }
 }
 }
@@ -192,7 +266,7 @@ bool native_norm_rope_usable(int head_dim, int n_rot) {
 }
 
 void native_rope_apply(const float* x, float* out, int rows, int head_dim,
-                       int n_rot, const RopeScaling& scaling, const int* positions, void* stream) {
+                       int n_rot, const RopeScaling& scaling, const int* positions, void* stream, int fuse_rot) {
     if (!x || !out || !positions || !stream || rows < 1 || rows > 65535 ||
         (head_dim != 128 && head_dim != 256) || n_rot != 64 ||
         rope_scaling_invalid(scaling) != nullptr ||
@@ -212,19 +286,22 @@ void native_rope_apply(const float* x, float* out, int rows, int head_dim,
     const RopeTab rt = rope_table_for(scaling);
     const unsigned threads = (x == out && n_rot == 64 && native_norm_rope_usable(head_dim, n_rot)) ? 32u : 128u;
     const dim3 grid(threads == 32u ? 1u : unsigned((head_dim / 2 + 127) / 128), rows);
+    // the fused forward rotation rides the 32-thread in-place variant only (the decode seams' shape)
+    const int fuse = (fuse_rot && threads == 32u && head_dim == 256) ? 1 : 0;
+    if (fuse) nr_rot_tables();
     if (rt.cos != nullptr)
         apply<true><<<grid, threads, 0, static_cast<cudaStream_t>(stream)>>>(x, out, rows, head_dim, n_rot, theta_scale,
-            k.freq_scale, k.corr_low, k.corr_high, k.ext_factor, k.attn_factor, positions, mrope_table(), rt);
+            k.freq_scale, k.corr_low, k.corr_high, k.ext_factor, k.attn_factor, positions, mrope_table(), rt, fuse);
     else
         apply<false><<<grid, threads, 0, static_cast<cudaStream_t>(stream)>>>(x, out, rows, head_dim, n_rot, theta_scale,
-            k.freq_scale, k.corr_low, k.corr_high, k.ext_factor, k.attn_factor, positions, mrope_table(), rt);
+            k.freq_scale, k.corr_low, k.corr_high, k.ext_factor, k.attn_factor, positions, mrope_table(), rt, fuse);
     const auto error = cudaGetLastError();
     if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
 }
 
 void native_qsa_rms_norm_rope(const float* x, int in_stride, const float* gamma, float* out,
                               int rows, int head_dim, int n_rot, float epsilon,
-                              const RopeScaling& scaling, const int* positions, void* stream) {
+                              const RopeScaling& scaling, const int* positions, void* stream, int fuse_rot) {
     if (!x || !gamma || !out || !positions || !stream || rows < 1 || rows > 65535 ||
         (head_dim != 128 && head_dim != 256) || in_stride < head_dim || n_rot != 64 ||
         !std::isfinite(epsilon) || epsilon < 0.0f ||
@@ -236,14 +313,16 @@ void native_qsa_rms_norm_rope(const float* x, int in_stride, const float* gamma,
     const float theta_scale = powf((float) scaling.freq_base, -2.0f / n_rot);
     const RopeKernelArgs k = scaling.kernel_args(n_rot);
     const RopeTab rt = rope_table_for(scaling);
+    const int fuse = (fuse_rot && head_dim == 256) ? 1 : 0;
+    if (fuse) nr_rot_tables();
     if (rt.cos != nullptr)
         norm_rope_kernel<true><<<unsigned(rows), 256, 0, static_cast<cudaStream_t>(stream)>>>(
             x, in_stride, gamma, out, head_dim, n_rot, epsilon, theta_scale,
-            k.freq_scale, k.corr_low, k.corr_high, k.ext_factor, k.attn_factor, positions, mrope_table(), rt);
+            k.freq_scale, k.corr_low, k.corr_high, k.ext_factor, k.attn_factor, positions, mrope_table(), rt, fuse);
     else
         norm_rope_kernel<false><<<unsigned(rows), 256, 0, static_cast<cudaStream_t>(stream)>>>(
             x, in_stride, gamma, out, head_dim, n_rot, epsilon, theta_scale,
-            k.freq_scale, k.corr_low, k.corr_high, k.ext_factor, k.attn_factor, positions, mrope_table(), rt);
+            k.freq_scale, k.corr_low, k.corr_high, k.ext_factor, k.attn_factor, positions, mrope_table(), rt, fuse);
     const auto error = cudaGetLastError();
     if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
 }
