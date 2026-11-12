@@ -3826,6 +3826,9 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                     }
                 }
                 bool streamed = false;   // a streamed KV cache keeps the per-row resolve-then-attend order
+                // STRATA_TURBO_FUSE_ROT piece 3: only the grouped batch path below fuses the inverse rotation
+                const bool fuse_tg = st.kv_turbo && qsa_decode_attn_can_fuse_rot();
+                bool fused = false;
                 if (batch_rec_ && g_qsa_slots && !stream_opt_ok)
                     for (int t = tb; t < te; ++t) streamed = streamed || slot_ss(t).qsa_states[qi].kv_mode == 1;
                 // STRATA_BATCH_ATTN_ROWS=1: the window's rows in ONE launch per step - scores with each row's
@@ -4541,14 +4544,16 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 {
                 strata::dispatch::notef("qsa layer: decode attention batch kernels (split tensor-core attention off or declined) kv_rot=%ld", (long) st.kv_rot);
                 qsa_decode_attn_batch(qcur_ + tb * NH * HD, pools, sel_ + (size_t) tb * cap_, attn_step, cap_,
-                                      s, attn_scratch_ + (size_t) tb * attn_scratch_floats_, attn_ + tb * NH * HD, n, cs);
+                                      s, attn_scratch_ + (size_t) tb * attn_scratch_floats_, attn_ + tb * NH * HD, n, cs,
+                                      fuse_tg ? 1 : 0);
+                fused = fuse_tg;
                 }
                 }
                 stamp(l, 13, grp);
                 bool gate_quantized = false;
                 if (!qsa_gated_q8_done && !qsa_fused_gq) {
                     if (st.kv_rot || st.kv_hybrid) fwht256_inplace_cuda(attn_ + tb * NH * HD, (int64_t) n * NH, cs);   // back: H^-1 = H
-                    if (st.kv_turbo) turbo_rotate_inverse128_cuda(attn_ + tb * NH * HD, attn_ + tb * NH * HD, (int64_t) n * NH * 2, cs);
+                    if (st.kv_turbo && !fused) turbo_rotate_inverse128_cuda(attn_ + tb * NH * HD, attn_ + tb * NH * HD, (int64_t) n * NH * 2, cs);
 #if defined(STRATA_Q4_OPT) && !defined(__HIPCC__) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_METAL)
                     // QIL can produce a second layout; LoRA consumers still need the FP32 buffer.
                     static const bool explicit_qil = std::getenv("STRATA_QIL") != nullptr;

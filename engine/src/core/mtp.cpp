@@ -2065,10 +2065,15 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
             if (v != nullptr && v[0] != '\0') return std::atoi(v) != 0;
             return strata::core::r9700_q4_draft_active();
         }();
-        if (!(split_attn && qsa_decode_attn_split(qcur_, pools, ident_, step, cap_, s, attn_scratch_, (uint64_t) attn_scratch_floats_, attn_, T, cs)))
-        qsa_decode_attn_batch(qcur_, pools, ident_, step, cap_, s, attn_scratch_, attn_, T, cs);
+        // STRATA_TURBO_FUSE_ROT piece 3: the batch's merge epilogue inverse-rotates; the split path does not
+        const bool fuse_tg = st_.kv_turbo && qsa_decode_attn_can_fuse_rot();
+        bool fused = false;
+        if (!(split_attn && qsa_decode_attn_split(qcur_, pools, ident_, step, cap_, s, attn_scratch_, (uint64_t) attn_scratch_floats_, attn_, T, cs))) {
+            qsa_decode_attn_batch(qcur_, pools, ident_, step, cap_, s, attn_scratch_, attn_, T, cs, fuse_tg ? 1 : 0);
+            fused = fuse_tg;
+        }
         if (st_.kv_rot) fwht256_inplace_cuda(attn_, (int64_t) T * NH, cs);
-        if (st_.kv_turbo) turbo_rotate_inverse128_cuda(attn_, attn_, (int64_t) T * NH * 2, cs);
+        if (st_.kv_turbo && !fused) turbo_rotate_inverse128_cuda(attn_, attn_, (int64_t) T * NH * 2, cs);
         g_mp.stamp(6, cs);
         native_qsa_gate_apply(attn_, qfull_, attn32_, (int) (T * NH), (int) HD, cs);
         native_quantize_q8_1(attn32_, xq_, (int) (NH * HD), T, cs);
