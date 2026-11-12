@@ -27,7 +27,7 @@
   "46",
   "--vision",
   "--vram-reserve-mib",
-  "512",
+  "896",
   "--pcie-frac",
   "0.00",
   "--spec-min-p",

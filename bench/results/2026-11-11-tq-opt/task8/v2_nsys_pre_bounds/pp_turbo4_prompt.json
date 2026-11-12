@@ -1,0 +1,8 @@
+{
+ "arm": "turbo4",
+ "cfg": "/home/jacob/strata-tq-port/bench/results/2026-11-11-tq-opt/cfg-nsys-turbo4.json",
+ "boot_s": 56.0,
+ "prompt_n": 31336,
+ "pp": 2172.0,
+ "prompt_ms": 14427.2
+}
