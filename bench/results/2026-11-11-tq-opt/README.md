@@ -404,6 +404,28 @@ swap churn, one 62.0 outlier). **Reply sha AND draft counters identical in all 4
 knob removes every rotation launch on both paths, bitwise, with wall rates at parity in
 these 2-round probes — the house 6-boot protocol is the adoption gate.
 
+## Adoption A/B — the house 6-boot protocol (DONE: PARITY, NOT adopted)
+
+`adoption_ab.jsonl`, 3 rounds alternating (6 boots), daily shape under the user scope,
+tg@46080 ×2 + tg@4096 (warm prefix) per boot, needle on the fused arm:
+
+| case | fuse0 | fuse1 |
+|---|---|---|
+| tg@46080 all | 66.4 80.8 / 68.3 80.6 / 72.0 81.4 (mean 74.92) | 72.5 80.8 / 65.9 75.7 / 68.0 80.2 (mean 73.85) |
+| tg@46080 warm medians | **80.8** | **80.2** (−0.7%) |
+| tg@4096 | 85.0 / 84.6 / 84.3 (med 84.6) | 84.9 / 83.0 / 83.8 (med 83.8, −0.9%) |
+
+**Reply sha AND draft counters identical in all 6 boots** ([28,25],[38,26]); **needle 6/6**.
+The deltas sit inside the boot-to-boot swap-churn noise (run1 swings 65.9-72.5 on both arms;
+one 75.7 warm outlier on fuse1 r2). **Verdict: wall PARITY at house depths — the kernel-time
+wins (every rotation launch gone, PP GPU −1.55%) do not surface in TG wall time, which is
+expert-fetch dominated here.** Per the repo's own rule ("change a default only where you
+measured it faster") and the 10/16 precedent (the fuse knobs rejected at +0.10%), the knob
+is **NOT adopted** — it stays default-off, fully gated and ready. Adoption is one env key
+(`STRATA_TURBO_FUSE_ROT=1` in the config's env) whenever Jacob wants the launch-count
+reduction regardless of the wall parity, or a future launch-bound regime tips the A/B.
+The PP side's earlier 2-round probe: pp@250K +0.9%, also inside noise.
+
 ## Task 11 — gather fallback codebooks (DONE, the performance half)
 
 `kv_gather_turbo_kernel`'s vanilla reads moved from `__constant__` c_turbo4/8_centroids to
