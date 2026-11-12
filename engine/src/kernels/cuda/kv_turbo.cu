@@ -61,6 +61,8 @@ __constant__ float c_turbo1_tcq_cb_v[256] = {0};
 // encode and the rotate128 kernel keep the __constant__ copies (already cheap; 19 ms per 32K prompt).
 __device__ float d_turbo_s1[128] = {0};
 __device__ float d_turbo_s2[128] = {0};
+__device__ float d_turbo4_centroids[16] = {0};
+__device__ float d_turbo8_centroids[256] = {0};
 __device__ float d_turbo3_tcq_cb[512] = {0};
 __device__ float d_turbo3_tcq_cb_v[512] = {0};
 __device__ float d_turbo2_tcq_cb[256] = {0};
@@ -84,6 +86,8 @@ void upload_tables() {
     cudaMemcpyToSymbol(c_turbo1_tcq_cb_v, kTurbo1TcqCodebookV, sizeof(kTurbo1TcqCodebookV));
     cudaMemcpyToSymbol(d_turbo_s1, kTurboWhtS1, sizeof(kTurboWhtS1));
     cudaMemcpyToSymbol(d_turbo_s2, kTurboWhtS2, sizeof(kTurboWhtS2));
+    cudaMemcpyToSymbol(d_turbo4_centroids, kTurbo4Centroids, sizeof(kTurbo4Centroids));
+    cudaMemcpyToSymbol(d_turbo8_centroids, kTurbo8Centroids, sizeof(kTurbo8Centroids));
     cudaMemcpyToSymbol(d_turbo3_tcq_cb, kTurbo3TcqCodebook, sizeof(kTurbo3TcqCodebook));
     cudaMemcpyToSymbol(d_turbo3_tcq_cb_v, kTurbo3TcqCodebookV, sizeof(kTurbo3TcqCodebookV));
     cudaMemcpyToSymbol(d_turbo2_tcq_cb, kTurbo2TcqCodebook, sizeof(kTurbo2TcqCodebook));
@@ -650,10 +654,10 @@ __global__ void kv_gather_turbo_kernel(const uint8_t* __restrict__ k_pool, const
     for (int i = 0; i < 4; i++) {
         const int j = lane + 32 * i;
         if (tier == kTurbo8) {
-            v[i] = c_turbo8_centroids[qs[j]] * norm;
+            v[i] = d_turbo8_centroids[qs[j]] * norm;
         } else if (tier == kTurbo4) {
             const uint8_t idx = (j & 1) ? (qs[j / 2] >> 4) : (qs[j / 2] & 0xF);
-            v[i] = c_turbo4_centroids[idx] * norm;
+            v[i] = d_turbo4_centroids[idx] * norm;
         } else {
             const int st = turbo_tcq_read_state(qs, j, tier == kTurbo3Tcq ? 3 : (tier == kTurbo2Tcq ? 2 : 1));
             v[i] = turbo_tcq_cb(tier, is_v ? 1 : 0)[st] * norm * alpha;
