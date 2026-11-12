@@ -1,0 +1,20 @@
+=== Running kv_turbo_parity test ===
+[1/6] Checking constant tables against buun's checksums...
+  -> All 11 tables match buun's checksums (OK)
+[2/6] Verifying FWHT-128 rotation kernel vs exact host reference...
+  -> Rotation bitwise equal to host reference (OK)
+  -> Inverse rotation roundtrip max error 1.907349e-06 (OK)
+[3/6] Verifying paged append per tier against host references...
+  -> turbo8: all pool blocks bitwise equal to host quantizer (OK)
+  -> turbo4: all pool blocks bitwise equal to host quantizer (OK)
+  -> turbo3_tcq: paths within float-rounding of optimal (max relative excess 0.00e+00), norms self-consistent (max rel err 3.95e-04) (OK)
+  -> turbo2_tcq: paths within float-rounding of optimal (max relative excess 0.00e+00), norms self-consistent (max rel err 3.72e-04) (OK)
+  -> turbo1_tcq: paths within float-rounding of optimal (max relative excess 0.00e+00), norms self-consistent (max rel err 4.14e-04) (OK)
+[4/6] Verifying gather against host decode of the stored blocks...
+  -> Gather equals host bitstream decode (max diff 1.953125e-03) (OK)
+  -> K/V codebooks distinct (0/256 shared values) (OK)
+[5/6] Verifying <Rq, Rk> == <q, k>...
+  -> Dot product invariant under rotation (max diff 1.102885e-05) (OK)
+[6/6] Checking the size contract...
+  -> 260 / 132 / 104 / 72 / 40 (OK)
+=== kv_turbo_parity: ALL TESTS PASSED SUCCESSFULLY! ===

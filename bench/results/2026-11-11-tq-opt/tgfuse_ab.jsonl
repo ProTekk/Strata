@@ -1,0 +1,6 @@
+{"tag": "fuse0", "round": 1, "case": "tg@46080", "tg": [72.1, 80.2], "drafts": [[28, 25], [38, 26]], "text_sha": ["999c5819909c9417", "67889085872f9abb"]}
+{"tag": "fuse1", "round": 1, "case": "tg@46080", "tg": [69.0, 80.1], "drafts": [[28, 25], [38, 26]], "text_sha": ["999c5819909c9417", "67889085872f9abb"]}
+{"tag": "fuse1", "round": 1, "case": "needle@32k", "needle": ["32k depth  10%: FOUND  (31,634 prompt tokens, 15 s)", "  32k depth  50%: FOUND  (31,634 prompt tokens, 13 s)", "  32k depth  90%: FOUND  (31,635 prompt tokens, 13 s)", "3 of 3 found"]}
+{"tag": "fuse1", "round": 1, "case": "needle@128k", "needle": ["128k depth  10%: FOUND  (123,371 prompt tokens, 53 s)", " 128k depth  50%: FOUND  (123,371 prompt tokens, 46 s)", " 128k depth  90%: FOUND  (123,372 prompt tokens, 46 s)", "3 of 3 found"]}
+{"tag": "fuse1", "round": 2, "case": "tg@46080", "tg": [71.5, 81.1], "drafts": [[28, 25], [38, 26]], "text_sha": ["999c5819909c9417", "67889085872f9abb"]}
+{"tag": "fuse0", "round": 2, "case": "tg@46080", "tg": [71.6, 80.8], "drafts": [[28, 25], [38, 26]], "text_sha": ["999c5819909c9417", "67889085872f9abb"]}
