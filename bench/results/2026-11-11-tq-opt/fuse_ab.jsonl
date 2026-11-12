@@ -1,0 +1,10 @@
+{"tag": "fuse0", "round": 1, "case": "pp@32K", "prompt_n": 31336, "pp": 2004.6, "drafts": [43, 23], "text_sha": "1011586760bbb409", "fuse_lines": []}
+{"tag": "fuse0", "round": 1, "case": "pp@250K", "prompt_n": 222306, "pp": 2282.5, "fuse_lines": []}
+{"tag": "fuse1", "round": 1, "case": "pp@32K", "prompt_n": 31336, "pp": 1645.0, "drafts": [43, 23], "text_sha": "1011586760bbb409", "fuse_lines": []}
+{"tag": "fuse1", "round": 1, "case": "pp@250K", "prompt_n": 222306, "pp": 2287.4, "fuse_lines": []}
+{"tag": "fuse1", "round": 1, "case": "needle@32k", "needle": ["32k depth  10%: FOUND  (31,634 prompt tokens, 15 s)", "  32k depth  50%: FOUND  (31,634 prompt tokens, 13 s)", "  32k depth  90%: FOUND  (31,635 prompt tokens, 13 s)", "3 of 3 found"], "fuse_lines": []}
+{"tag": "fuse1", "round": 1, "case": "needle@128k", "needle": ["128k depth  10%: FOUND  (123,371 prompt tokens, 53 s)", " 128k depth  50%: FOUND  (123,371 prompt tokens, 47 s)", " 128k depth  90%: FOUND  (123,372 prompt tokens, 47 s)", "3 of 3 found"], "fuse_lines": []}
+{"tag": "fuse1", "round": 2, "case": "pp@32K", "prompt_n": 31336, "pp": 1766.3, "drafts": [43, 23], "text_sha": "1011586760bbb409", "fuse_lines": []}
+{"tag": "fuse1", "round": 2, "case": "pp@250K", "prompt_n": 222306, "pp": 2213.2, "fuse_lines": []}
+{"tag": "fuse0", "round": 2, "case": "pp@32K", "prompt_n": 31336, "pp": 1967.4, "drafts": [43, 23], "text_sha": "1011586760bbb409", "fuse_lines": []}
+{"tag": "fuse0", "round": 2, "case": "pp@250K", "prompt_n": 222306, "pp": 2218.9, "fuse_lines": []}

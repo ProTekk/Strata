@@ -206,9 +206,9 @@ GPU time (was 11.2%). The tier-sized-smem + thread-utilization surgery can win a
 ## Session state (2026-11-11 evening)
 
 Commits on merge/v0.2.12 (LOCAL ONLY, nothing pushed): a9d7ff0c (Task 1), 7a2c80ac (Task 3),
-b76d5c7a (Task 7 knob lift — Jacob: "if neutral, leave it"), b83bca3f (Task 6), d4718491
-(receipts). The daily config's vram-reserve bumped 512 -> 896 (Jacob: "bump if you want";
-the file is untracked/local).
+b76d5c7a (Task 7 knob lift — Jacob: "if neutral, leave it"), b83bca3f (Task 6), fc0d1ed3
+(Task 8 pieces 1+2, opt-in), d4718491/7eac0783 (receipts). The daily config's vram-reserve
+bumped 512 -> 896 (Jacob: "bump if you want"; the file is untracked/local).
 
 Jacob's decisions (18:22): (1) turbo4 is the only tier that matters — Task 4 shelved,
 TCQ-focused Task 9 shelved; (2) keep the DMA knob lift; (3) DS4.1 out of scope — Task 10
@@ -250,3 +250,56 @@ Modest, exactly as the backlog predicted for turbo4 (the decode reference is a f
 whole-head kernel; the K loads are one slice). The V-side norm staging was left alone: the
 DAILY kernel already batches 4 V loads, and the plan flags that half as TCQ/non-DAILY
 territory. Raw: `task6/ref_pre.txt`, `task6/ref_post.txt`.
+
+## Task 8 pieces 1+2 — PP rotation fusion (DONE, opt-in STRATA_TURBO_FUSE_ROT=1, default off)
+
+Both prompt-path rotation seams fused into `prompt_attn_kernel` (sm_80+ CUDA turbo path):
+- **Piece 1 (forward)**: the q staging rotates RAW q itself — warp-form FWHT-128, 4 values
+  per lane (h=1,2 in registers, h=4..64 as shfl_xor(h/4)), the SAME 7-stage sequence and
+  pairings as the rotate128 kernel's smem butterfly, so bitwise by construction (the
+  operation tree is fixed by the stage sequence; kv_turbo_parity replays the serial oracle).
+  Four groups in parallel, one per warp, no smem, no block syncs. Two passes: the power-of-
+  two q scale needs the max over ALL rotated values first; the butterfly is recomputed
+  rather than stored (no extra smem — the RAW4 3-blocks/SM occupancy stays).
+- **Piece 2 (inverse)**: the epilogue stages the merged outputs into the q staging area
+  (qh/ql are dead after the last chunk's MMA; 16.9 KB >= 12 KB), butterflies one group per
+  warp (*s2 -> stages -> *kInvSqrt128*s1), stores. Two block syncs.
+- The prefill seams skip their rotate launches when `qsa_prompt_attn_can_fuse_rot()` (mirrors
+  the batch's acceptance: cc>=80 incl. the STRATA_QSA_WARP override, STRATA_PROMPT_ATTN_TURBO=0);
+  the attention fallback rotates first if the batch refuses (the fallbacks consume rotated q).
+  The rotation scales are the prompt TU's own `__device__` copies of the SAME constexpr
+  arrays (d_pa_rot_s1/s2, uploaded in prompt_attn_turbo_tables).
+- The harness gained the **FUSEHASH chain**: batch(device-rotated q, fuse=0) + the seam's
+  inverse kernel vs batch(raw q, fuse=1) — must be bitwise equal (covers both pieces).
+
+Iteration history (all measured, 32K prompt, prompt_n 31336, nsys cuda_gpu_kern_sum):
+1. v1: 128-thread shuffle+smem butterfly, 2 passes, 4 syncs/group: rotate 148.7/96 -> 75.7/48
+   (forward gone), prompt_attn +64.4 ms (the syncs), net −35 ms. Engine gate: reply sha
+   identical across 4 alternating boots, needle 6/6, pp@250K parity (2250.7 vs 2250.3);
+   pp@32K −14% in the known-noisy first-prompt case (`fuse_ab.jsonl`).
+2. v2: warp form (above) + the inverse epilogue: **rotate 148.7 ms / 96 -> 0 / 0 — both seams
+   gone**; prompt_attn 1295.5 -> 1313.5 (+18 ms); **total GPU 12.400 -> 12.208 s (−1.55%,
+   −192 ms)**; traced PP 2165.3 -> 2183.7 t/s (+0.85%). The plan estimated "up to ~100 ms PP
+   at 32K" — measured −192 ms GPU.
+3. Spill fix: v2 first came out REG 80 STACK 8 (ptxas squeezed registers);
+   `__launch_bounds__(THREADS, turbo4 ? 3 : 2)` holds turbo4 to its RAW4 3-block register
+   budget and gives the heavier modes room: ALL instantiations STACK 0 LOCAL 0 (turbo4
+   REG 168). The library gate's only violations are 2 PRE-EXISTING dflash2 gemm4_rows
+   STACK 16 entries — proven pre-existing by a fresh no-ccache compile of the UNMODIFIED
+   tip (build/'s 11/7 objects are stale and hide them; a fresh build/ rebuild would flag
+   them — Jacob's call: ALLOWED entry with measurement, or fix the kernel).
+
+Gates on the final binary (`task8/v2/`): FUSEHASH 6/6 bitwise identical (all five tiers at
+ctx 32768 + turbo4 at 1500); qsa_prompt_attn_parity FAILURES: 0 with all 12 NEWHASHes bitwise
+identical to baseline (default path unchanged); kv_turbo_parity 6/6; ctest subset 47/47;
+spill gate clean except the pre-existing dflash2 pair. Engine gate (v2, `fuse_ab_v2.jsonl`,
+daily shape + reserve 896, RAM tier live): reply sha identical (1011586760bbb409), **needle
+6/6** on the fused arm, pp@250K 2286.3 -> 2307.4 (+0.9%), pp@32K 2132.8 -> 2034.9 (−4.6%,
+the state-noisy first-prompt case; v1's −14% there shrank with the warp form, and the nsys
+GPU sum is −1.55%). Raw nsys: `baseline/pp_turbo4*` (off), `task8/v1_fused_nsys/`,
+`task8/v2_nsys_pre_bounds/`, `pp_turbo4*` (final, on).
+
+NOT done (Task 8's TG half, pieces 3-4): inverse into the decode attn_merge epilogue and
+forward into the q RMS-norm/rope kernel (layer.cpp / mtp.cpp / verify.cpp seams, ~24 rotate
+launches/token, graph-captured path — its own surgery + TG A/B). The knob stays default-off;
+adoption (config env or default flip) needs the house 6-boot protocol + Jacob's go.
