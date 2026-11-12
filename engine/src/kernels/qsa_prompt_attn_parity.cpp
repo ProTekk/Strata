@@ -291,6 +291,45 @@ int run(int fmt, int tier, int64_t ctx, int64_t nq, int reps) {   // fmt 1 int8,
         for (float x : im) bad += !std::isfinite(x);
         if (bad) { std::printf("FAIL ctx %lld, %lld queries: %lld non-finite outputs\n", (long long) ctx, (long long) nq, bad); return 1; }
     }
+#if !defined(__HIPCC__) && !defined(STRATA_USE_HIP)
+    bool fuse_ok = true;
+    if (fmt == 3) {
+        // STRATA_TURBO_FUSE_ROT (Task 8 piece 1) bitwise chain: the fused kernel on RAW q must equal the
+        // unfused kernel on device-rotated q, bit for bit (the rotation's own contract is kv_turbo_parity's).
+        float *d_qrot = nullptr, *d_f = nullptr;
+        ck(cudaMalloc(&d_qrot, nq * NH * HD * 4), "malloc qrot");
+        ck(cudaMalloc(&d_f, nq * NH * HD * 4), "malloc fuse");
+        k::turbo_rotate_forward128_cuda(d_q, d_qrot, nq * NH * 2, nullptr);
+        ck(cudaDeviceSynchronize(), "rot");
+        auto hash_of = [&](const float* d_out) {
+            std::vector<float> o((size_t) (nq * NH * HD));
+            ck(cudaMemcpy(o.data(), d_out, o.size() * 4, cudaMemcpyDeviceToHost), "down");
+            uint64_t hh = 1469598103934665603ull;
+            for (float x : o) { uint32_t u; std::memcpy(&u, &x, 4); hh = (hh ^ u) * 1099511628211ull; }
+            return hh;
+        };
+        if (!k::qsa_prompt_attn_batch(d_qrot, pl, d_ids, d_steps, cap, s, d_f, nq, nullptr, 0)) {
+            std::fprintf(stderr, "qsa_prompt_attn_batch refused the pools (fuse reference)\n"); std::exit(2);
+        }
+        ck(cudaDeviceSynchronize(), "fuse ref");
+        // the fused kernel also inverse-rotates its output (piece 2): put the reference in the same
+        // (unrotated) domain with the seam's own inverse kernel
+        k::turbo_rotate_inverse128_cuda(d_f, d_f, nq * NH * 2, nullptr);
+        ck(cudaDeviceSynchronize(), "fuse ref inv");
+        const uint64_t href = hash_of(d_f);
+        if (!k::qsa_prompt_attn_batch(d_q, pl, d_ids, d_steps, cap, s, d_f, nq, nullptr, 1)) {
+            std::fprintf(stderr, "qsa_prompt_attn_batch refused the pools (fused)\n"); std::exit(2);
+        }
+        ck(cudaDeviceSynchronize(), "fused");
+        const uint64_t hf = hash_of(d_f);
+        fuse_ok = href == hf;
+        std::printf("FUSEHASH ref %016llx fused %016llx %s\n", (unsigned long long) href,
+                    (unsigned long long) hf, fuse_ok ? "(bitwise identical)" : "(MISMATCH)");
+        cudaFree(d_qrot); cudaFree(d_f);
+    }
+#else
+    const bool fuse_ok = true;
+#endif
     // 1. FP64 reference on a sample of queries
     double err_old = 0, err_new = 0, err_im = 0, ref_scale = 0;
     for (int64_t i = 0; i < nq; i += std::max<int64_t>(1, nq / 16)) {
@@ -405,7 +444,7 @@ int run(int fmt, int tier, int64_t ctx, int64_t nq, int reps) {   // fmt 1 int8,
     cudaFree((void*) pl.k_pool); cudaFree((void*) pl.v_pool); cudaFree((void*) pl.page_table);
     cudaFree((void*) pl.k_q4); cudaFree((void*) pl.v_q4);
     cudaFree((void*) pl.k_turbo); cudaFree((void*) pl.v_turbo);
-    return ok1 && ok2 ? 0 : 1;
+    return ok1 && ok2 && fuse_ok ? 0 : 1;
 }
 }  // namespace
 

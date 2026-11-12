@@ -26,8 +26,16 @@ namespace strata::kernels {
 
 /// Same arguments and output as `qsa_decode_attn_batch` minus the scratch. Returns false (nothing launched) when the
 /// geometry is not 24 heads / 2 KV heads / 256: the caller then uses the old kernel.
+/// fuse_rot=1 (turbo pools, sm_80+ CUDA only): q arrives RAW and the kernel forward-rotates it during staging
+/// (bitwise the rotate128 kernel) - the caller must NOT pre-rotate. qsa_prompt_attn_can_fuse_rot() is the gate.
 bool qsa_prompt_attn_batch(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps,
-                           int64_t cap, const QsaShapes& s, float* attn, int64_t n_q, void* stream);
+                           int64_t cap, const QsaShapes& s, float* attn, int64_t n_q, void* stream, int fuse_rot = 0);
+
+/// STRATA_TURBO_FUSE_ROT=1 and the current device takes the sm_80+ turbo prompt kernel (mirrors the batch's
+/// acceptance: the STRATA_QSA_WARP cc override and STRATA_PROMPT_ATTN_TURBO=0 included). The caller skips its
+/// forward-rotation seam only when this is true; if the batch still refuses, the caller must rotate before any
+/// fallback kernel (the fallbacks consume rotated q).
+bool qsa_prompt_attn_can_fuse_rot();
 
 /// HIP only (false in every other build and for every pool/device the matrix-core kernel does not take): the same attention
 /// with the layer's output gate applied in the epilogue - o16[t * ld16 + h * 256 + d] = half(attn * sigmoid(gate)) with
