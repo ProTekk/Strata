@@ -2002,11 +2002,11 @@ bool MtpDrafter::record_front(int T, int row0, cudaStream_t cs, std::string& err
     return true;
 }
 
-void MtpDrafter::norm_rope(float* data, const float* gamma, int rows, int cols, const int32_t* p, cudaStream_t cs) {
+void MtpDrafter::norm_rope(float* data, const float* gamma, int rows, int cols, const int32_t* p, cudaStream_t cs, int fuse_rot) {
     using namespace strata::kernels;
     const QsaShapes s = shapes_of(*g_);
     native_qsa_rms_norm_weighted(data, gamma, data, cols, rows, EPS, cs);
-    if (native_rope_enabled()) native_rope_apply(data, data, rows, cols, (int) s.n_rot, rope_scaling(), p, cs);
+    if (native_rope_enabled()) native_rope_apply(data, data, rows, cols, (int) s.n_rot, rope_scaling(), p, cs, fuse_rot);
     else rope_neox_apply(data, data, rows, cols, (int) s.n_rot, st_.cos_tab, st_.sin_tab, p, cs);
 }
 
@@ -2031,16 +2031,19 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
         const void* q_xq = q_in_xq2_ ? (const void*) xq2_ : (const void*) xq_;
         native_mmvq(wt_q_proj, wp_q_proj, q_xq, qfull_, (int) N, (int) (NH * 2 * HD), T, cs);
         // all T tokens' q rows at once (the rows of token t sit at pos[t * NH ..], so row r reads pos[r])
+        // STRATA_TURBO_FUSE_ROT piece 4: the norm+rope launch forward-rotates q; the seam below skips its launch
+        const bool fuse_fwd = st_.kv_turbo && qsa_decode_attn_can_fuse_rot() && native_rope_enabled() &&
+                              native_norm_rope_usable((int) HD, (int) s.n_rot);
         if (fuse_nr) {
             native_qsa_rms_norm_rope(qfull_, (int) (2 * HD), f32("self_attn.q_norm.weight"), qcur_, (int) (T * NH),
-                                     (int) HD, (int) s.n_rot, EPS, rope_scaling(), pos, cs);
+                                     (int) HD, (int) s.n_rot, EPS, rope_scaling(), pos, cs, fuse_fwd ? 1 : 0);
         } else {
             if (cudaMemcpy2DAsync(qcur_, (size_t) HD * 4, qfull_, (size_t) HD * 2 * 4, (size_t) HD * 4,
                                   (size_t) (T * NH), cudaMemcpyDeviceToDevice, cs) != cudaSuccess) {
                 err = "mtp: q split failed";
                 return false;
             }
-            norm_rope(qcur_, f32("self_attn.q_norm.weight"), (int) (T * NH), (int) HD, pos, cs);
+            norm_rope(qcur_, f32("self_attn.q_norm.weight"), (int) (T * NH), (int) HD, pos, cs, fuse_fwd ? 1 : 0);
         }
         if (st_.kv_rot) fwht256_inplace_cuda(qcur_, (int64_t) T * NH, cs);
         if (kv_pending_) {
@@ -2051,7 +2054,7 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
             kv_pending_ = false;
             q_in_xq2_ = false;
         }
-        if (st_.kv_turbo) turbo_rotate_forward128_cuda(qcur_, qcur_, (int64_t) T * NH * 2, cs);   // 2 groups/head
+        if (st_.kv_turbo && !fuse_fwd) turbo_rotate_forward128_cuda(qcur_, qcur_, (int64_t) T * NH * 2, cs);   // 2 groups/head (fused: the norm+rope launch did it)
         g_mp.stamp(5, cs);
         const QsaAttnPools pools = qsa_attn_pools(st_);
         if (mtp_sparse_kv_on_ && d_qsa_sel_ != nullptr && m_qsa_floor_ != nullptr)

@@ -337,7 +337,7 @@ private:
                              QsaState* const* states_acc, cudaGraphExec_t& out_exec, std::string& err,
                              int64_t slot_window = -1, int64_t slot_cap = -1, int n_drafts = 1, bool has_floor = false,
                              bool indirect = false, int kv_mode = 0, bool kv_fp8 = false);
-    void norm_rope(float* data, const float* gamma, int rows, int cols, const int32_t* p, cudaStream_t cs);
+    void norm_rope(float* data, const float* gamma, int rows, int cols, const int32_t* p, cudaStream_t cs, int fuse_rot = 0);
     bool capture_prefill(int T, std::string& err);
     bool capture_prefill_dev(int T, std::string& err);   ///< E-4: without the mapped staging (inputs copied on device)
     bool record_round_body(int T, bool coupled, cudaStream_t cs, std::string& err);

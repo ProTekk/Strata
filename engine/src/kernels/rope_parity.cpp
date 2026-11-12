@@ -27,6 +27,7 @@
 #include "strata/kernels/rope.hpp"
 #include "strata/kernels/native_qsa.hpp"
 #include "strata/kernels/native_rope.hpp"
+#include "strata/kernels/kv_turbo.hpp"
 
 #include <cuda_runtime.h>
 
@@ -511,6 +512,64 @@ int main(int argc, char** argv) {
             cudaFree(d_fus6);
             cudaFree(d_pos6);
         }
+    }
+
+    // ---- 7. STRATA_TURBO_FUSE_ROT piece 4: the fused forward rotation must equal the unfused launch
+    // followed by the seam's turbo_rotate_forward128_cuda, bitwise, on the house q shape (256 dims,
+    // n_rot 64, 24 heads) - both the in-place rope apply (32-thread variant) and the fused norm_rope.
+    {
+        const int fr = 24, fd = 256, fnr = 64;
+        std::mt19937 frng(42);
+        std::vector<float> fx((size_t) fr * fd), fg(fd, 1.0f);
+        for (auto& v : fx) v = (float) (frng() % 2000) / 1000.0f - 1.0f;
+        std::vector<int> fpos(fr);
+        for (int r = 0; r < fr; ++r) fpos[r] = r % 32;
+        float *d_fx = nullptr, *d_fo = nullptr, *d_fref = nullptr, *d_fg = nullptr;
+        int* d_fpos = nullptr;
+        cudaStream_t fst;
+        check(cudaStreamCreate(&fst), "fuse stream");
+        check(cudaMalloc(&d_fx, fx.size() * 4), "fuse x");
+        check(cudaMalloc(&d_fo, fx.size() * 4), "fuse o");
+        check(cudaMalloc(&d_fref, fx.size() * 4), "fuse ref");
+        check(cudaMalloc(&d_fg, fg.size() * 4), "fuse gamma");
+        check(cudaMalloc(&d_fpos, fpos.size() * 4), "fuse pos");
+        check(cudaMemcpy(d_fx, fx.data(), fx.size() * 4, cudaMemcpyHostToDevice), "fuse x up");
+        check(cudaMemcpy(d_fg, fg.data(), fg.size() * 4, cudaMemcpyHostToDevice), "fuse gamma up");
+        check(cudaMemcpy(d_fpos, fpos.data(), fpos.size() * 4, cudaMemcpyHostToDevice), "fuse pos up");
+        strata::kernels::RopeScaling fnone;
+        std::vector<float> fa(fx.size()), fb(fx.size());
+        int fbad = 0;
+        for (int variant = 0; variant < 2; ++variant) {
+            // unfused: the launch, then the seam's forward rotation
+            check(cudaMemcpy(d_fo, d_fx, fx.size() * 4, cudaMemcpyDeviceToDevice), "fuse reset");
+            if (variant == 0)
+                strata::kernels::native_rope_apply(d_fo, d_fo, fr, fd, fnr, fnone, d_fpos, fst, 0);
+            else
+                strata::kernels::native_qsa_rms_norm_rope(d_fo, fd, d_fg, d_fo, fr, fd, fnr, 1e-6f, fnone, d_fpos, fst, 0);
+            strata::kernels::turbo_rotate_forward128_cuda(d_fo, d_fref, fr * 2, fst);
+            // fused: the launch does both
+            check(cudaMemcpy(d_fo, d_fx, fx.size() * 4, cudaMemcpyDeviceToDevice), "fuse reset 2");
+            if (variant == 0)
+                strata::kernels::native_rope_apply(d_fo, d_fo, fr, fd, fnr, fnone, d_fpos, fst, 1);
+            else
+                strata::kernels::native_qsa_rms_norm_rope(d_fo, fd, d_fg, d_fo, fr, fd, fnr, 1e-6f, fnone, d_fpos, fst, 1);
+            check(cudaStreamSynchronize(fst), "fuse sync");
+            check(cudaMemcpy(fa.data(), d_fref, fa.size() * 4, cudaMemcpyDeviceToHost), "fuse ref down");
+            check(cudaMemcpy(fb.data(), d_fo, fb.size() * 4, cudaMemcpyDeviceToHost), "fuse got down");
+            const long long diff = (long long) (std::memcmp(fa.data(), fb.data(), fa.size() * 4) != 0);
+            if (diff) {
+                size_t first = 0;
+                while (first < fa.size() && std::memcmp(&fa[first], &fb[first], 4) == 0) ++first;
+                std::printf("  FUSE FAIL variant %d at element %zu: %.9g vs %.9g\n", variant, first,
+                            fa[first], fb[first]);
+            }
+            fbad += (int) diff;
+        }
+        std::printf("  fused forward rotation (rope apply / norm_rope)  %s\n",
+                    fbad ? "*** WRONG ***" : "bit-identical");
+        bad += fbad;
+        cudaFree(d_fx); cudaFree(d_fo); cudaFree(d_fref); cudaFree(d_fg); cudaFree(d_fpos);
+        cudaStreamDestroy(fst);
     }
 
     std::printf("\nrope: %d failures\n", bad);
