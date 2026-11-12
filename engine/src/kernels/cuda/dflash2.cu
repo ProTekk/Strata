@@ -1715,7 +1715,12 @@ __global__ void __launch_bounds__(WARPS * 32) gemm_rows_kernel(Df2Segs segs, con
         }
     }
     pdl_trigger();
-    df2_reduce_store_cols<R>(acc, lane, ncols, sg, row0 + sub * R);
+    // Re-derive the store geometry from the launch (epilogue-only) so ptxas does not keep the
+    // prologue's sub / row0 live across the main loop (STACK 16 in the small-block instantiations).
+    const int wi_e = blockIdx.x * WARPS + (threadIdx.x >> 5);
+    const int row_ge = (wi_e / SUBS) * 8;
+    const Df2Seg sge = df2_pick(segs, row_ge);
+    df2_reduce_store_cols<R>(acc, lane, ncols, sge, (row_ge - sge.row0) + (wi_e % SUBS) * R);
 }
 
 // ---- Q4_0 variant of the same GEMM (opt-in drafter pack, dtype "q4_0"; a weight is 4 bits, the activations stay int8)
@@ -1811,11 +1816,13 @@ __global__ void __launch_bounds__(WARPS * 32) gemm4_rows_kernel(Df2Segs segs, co
             dw[r] = __half2float(wd[(size_t) st * 128 + r * 16]);
         }
         if constexpr (kDf2PdlPrefetch) { if (st == 0) pdl_wait(); }
-        float xs[8];
-#pragma unroll
-        for (int c = 0; c < 8; ++c) xs[c] = xd[(size_t) c * nb + st * 16 + (lane >> 1)];
 #pragma unroll
         for (int c = 0; c < 8; ++c) {
+            // the column's scale loads inside the c loop (one live float, not an xs[8] array per
+            // unrolled step): same loads, same per-(r,c) arithmetic order, ~15 fewer live registers
+            // at UNR=2 - the small-block instantiations spilled sub/row0/ncols across the loop
+            // (STACK 16 in the spill guard) with the array form.
+            const float xc = xd[(size_t) c * nb + st * 16 + (lane >> 1)];
             const int4 x = xv[(size_t) c * (n_in / 16) + st * 32];
             int xsum = STRATA_DP4A(0x01010101, x.x, 0);
             xsum = STRATA_DP4A(0x01010101, x.y, xsum);
@@ -1827,12 +1834,17 @@ __global__ void __launch_bounds__(WARPS * 32) gemm4_rows_kernel(Df2Segs segs, co
                 isum = STRATA_DP4A(w[r].y, x.y, isum);
                 isum = STRATA_DP4A(w[r].z, x.z, isum);
                 isum = STRATA_DP4A(w[r].w, x.w, isum);
-                acc[r][c] = fmaf(dw[r] * xs[c], (float) (isum - 8 * xsum), acc[r][c]);
+                acc[r][c] = fmaf(dw[r] * xc, (float) (isum - 8 * xsum), acc[r][c]);
             }
         }
     }
     pdl_trigger();
-    df2_reduce_store_cols<R>(acc, lane, ncols, sg, row0 + sub * R);
+    // Re-derive the store geometry from the launch (epilogue-only) so ptxas does not keep the
+    // prologue's sub / row0 live across the main loop (STACK 16 in the small-block instantiations).
+    const int wi_e = blockIdx.x * WARPS + (threadIdx.x >> 5);
+    const int row_ge = (wi_e / SUBS) * 8;
+    const Df2Seg sge = df2_pick(segs, row_ge);
+    df2_reduce_store_cols<R>(acc, lane, ncols, sge, (row_ge - sge.row0) + (wi_e % SUBS) * R);
 }
 #if defined(__HIP_PLATFORM_AMD__)
 // Persistent Q4_0 GEMMs for the drafter's large matrices (variants 50 / 51: the gfx1030 / 1031 / 1032 table of
