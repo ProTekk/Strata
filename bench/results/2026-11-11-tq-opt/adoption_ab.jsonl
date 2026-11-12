@@ -1,0 +1,14 @@
+{"tag": "fuse0", "round": 1, "case": "tg@46080", "tg": [66.4, 80.8], "drafts": [[28, 25], [38, 26]], "text_sha": ["999c5819909c9417", "67889085872f9abb"]}
+{"tag": "fuse0", "round": 1, "case": "tg@4096", "tg": [85.0], "prompt_n": 3973, "drafts": [[35, 22]], "text_sha": ["c8bb6971f1e58c1d"]}
+{"tag": "fuse1", "round": 1, "case": "tg@46080", "tg": [72.5, 80.8], "drafts": [[28, 25], [38, 26]], "text_sha": ["999c5819909c9417", "67889085872f9abb"]}
+{"tag": "fuse1", "round": 1, "case": "tg@4096", "tg": [84.9], "prompt_n": 3973, "drafts": [[35, 22]], "text_sha": ["c8bb6971f1e58c1d"]}
+{"tag": "fuse1", "round": 1, "case": "needle@32k", "needle": ["32k depth  10%: FOUND  (31,634 prompt tokens, 14 s)", "  32k depth  50%: FOUND  (31,634 prompt tokens, 13 s)", "  32k depth  90%: FOUND  (31,635 prompt tokens, 13 s)", "3 of 3 found"]}
+{"tag": "fuse1", "round": 1, "case": "needle@128k", "needle": ["128k depth  10%: FOUND  (123,371 prompt tokens, 52 s)", " 128k depth  50%: FOUND  (123,371 prompt tokens, 46 s)", " 128k depth  90%: FOUND  (123,372 prompt tokens, 47 s)", "3 of 3 found"]}
+{"tag": "fuse1", "round": 2, "case": "tg@46080", "tg": [65.9, 75.7], "drafts": [[28, 25], [38, 26]], "text_sha": ["999c5819909c9417", "67889085872f9abb"]}
+{"tag": "fuse1", "round": 2, "case": "tg@4096", "tg": [83.0], "prompt_n": 3973, "drafts": [[35, 22]], "text_sha": ["c8bb6971f1e58c1d"]}
+{"tag": "fuse0", "round": 2, "case": "tg@46080", "tg": [68.3, 80.6], "drafts": [[28, 25], [38, 26]], "text_sha": ["999c5819909c9417", "67889085872f9abb"]}
+{"tag": "fuse0", "round": 2, "case": "tg@4096", "tg": [84.6], "prompt_n": 3973, "drafts": [[35, 22]], "text_sha": ["c8bb6971f1e58c1d"]}
+{"tag": "fuse0", "round": 3, "case": "tg@46080", "tg": [72.0, 81.4], "drafts": [[28, 25], [38, 26]], "text_sha": ["999c5819909c9417", "67889085872f9abb"]}
+{"tag": "fuse0", "round": 3, "case": "tg@4096", "tg": [84.3], "prompt_n": 3973, "drafts": [[35, 22]], "text_sha": ["c8bb6971f1e58c1d"]}
+{"tag": "fuse1", "round": 3, "case": "tg@46080", "tg": [68.0, 80.2], "drafts": [[28, 25], [38, 26]], "text_sha": ["999c5819909c9417", "67889085872f9abb"]}
+{"tag": "fuse1", "round": 3, "case": "tg@4096", "tg": [83.8], "prompt_n": 3973, "drafts": [[35, 22]], "text_sha": ["c8bb6971f1e58c1d"]}
