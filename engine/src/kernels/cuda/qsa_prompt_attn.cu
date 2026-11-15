@@ -123,12 +123,14 @@ struct Smem {
     // each MMA b register is exactly one LUT entry. Row stride 34 words staggers the banks (32
     // would put every cell's word w in bank w - an 8-way conflict on the score reads).
     static constexpr bool RAW4 = (KV_MODE == 5 && TIER == kTurbo4);
-    using KElem = typename std::conditional<RAW4, uint32_t,
+    static constexpr bool RAW8 = (KV_MODE == 5 && TIER == kTurbo8);   // turbo8 raw staging: 32 u32/group (128 code bytes)
+    static constexpr bool RAW = RAW4 || RAW8;
+    using KElem = typename std::conditional<RAW, uint32_t,
                       typename std::conditional<KV_MODE == 0 || KV_MODE == 5, __half, int8_t>::type>::type;
-    using VElem = typename std::conditional<RAW4, uint32_t,
+    using VElem = typename std::conditional<RAW, uint32_t,
                       typename std::conditional<KV_MODE == 1 || KV_MODE == 4, int8_t, __half>::type>::type;
-    static constexpr int KROW = RAW4 ? 34 : ((KV_MODE == 0 || KV_MODE == 5) ? HD + 8 : HD + 16);   // elements; 16-byte aligned rows, banks spread
-    static constexpr int VROW = RAW4 ? 34 : ((KV_MODE == 1 || KV_MODE == 4) ? HD + 16 : HD + 8);
+    static constexpr int KROW = RAW4 ? 34 : RAW8 ? 66 : ((KV_MODE == 0 || KV_MODE == 5) ? HD + 8 : HD + 16);   // elements; 16-byte aligned rows, banks spread
+    static constexpr int VROW = RAW4 ? 34 : RAW8 ? 66 : ((KV_MODE == 1 || KV_MODE == 4) ? HD + 16 : HD + 8);
     static constexpr int NG = KV_MODE == 4 ? HD / QK4_0 : 4;      // scale groups per row (q4_0: 8 of 32, else 4 of 64)
     __half qh[16][QS];
     __half ql[16][QS];
@@ -164,6 +166,14 @@ __device__ __forceinline__ uint32_t tq4_lut32(unsigned byte) {
     return *reinterpret_cast<const uint32_t*>(&d_pa_tq4_lut[byte]);
 }
 __device__ __half d_pa_tq8_cb_h[256];
+// turbo8 RAW8: two consecutive code bytes (dims 2i, 2i+1) -> one half2 MMA b register. Unlike turbo4's
+// packed-nibble LUT (one byte = two dims), turbo8 is one byte = one dim, so a b register reads two bytes
+// and packs their two pre-rounded halves. The byte pair is a u16 window into a staged raw code word.
+__device__ __forceinline__ uint32_t tq8_lut32(uint32_t bytepair) {
+    const uint32_t lo = (uint32_t) __half_as_ushort(d_pa_tq8_cb_h[bytepair & 0xFFu]);
+    const uint32_t hi = (uint32_t) __half_as_ushort(d_pa_tq8_cb_h[(bytepair >> 8) & 0xFFu]);
+    return lo | (hi << 16);
+}
 __device__ __half d_pa_tq3_cb_h[512];
 __device__ __half d_pa_tq3_cb_v_h[512];
 __device__ __half d_pa_tq2_cb_h[256];
@@ -488,6 +498,26 @@ __global__ void __launch_bounds__(THREADS, (KV_MODE == 5 && TIER == kTurbo4) ? 3
                         for (int j = 0; j < 16; ++j) dstw[j] = __funnelshift_r(w[j], w[j + 1], sh);
                         sc = __half2float(__ushort_as_half(*reinterpret_cast<const uint16_t*>(blk)));
                     }
+                } else if constexpr (Smem<KV_MODE, PF, TIER>::RAW8) {
+                    // turbo8 raw staging: the group's 32 aligned code words (128 code bytes) land in smem
+                    // untouched (264 B staged instead of 528 B of FP16; the dequant moves to the fragment
+                    // loads via tq8_lut32). Same stale-row contract as RAW4: ks/vs = 0 on a masked cell.
+                    if (r >= 0) {
+                        constexpr int GB = (int) kv_turbo_block_bytes(kTurbo8);
+                        const uint8_t* blk = (kv == 1 ? p.v_turbo : p.k_turbo) + r * (GROUPS * GB) + g * GB;
+                        const uint8_t* qs = blk + 2;
+                        const uint32_t off = (uint32_t) (reinterpret_cast<uintptr_t>(qs) & 3u);
+                        const uint32_t* wa =
+                            reinterpret_cast<const uint32_t*>(reinterpret_cast<uintptr_t>(qs) - off);
+                        uint32_t w[33];   // the <=7 B tail overread lives in the pool's +16 B spare
+#pragma unroll
+                        for (int j = 0; j < 33; ++j) w[j] = __ldg(wa + j);
+                        const uint32_t sh = off * 8u;
+                        uint32_t* const dstw = (kv == 0 ? &S.kv.k[c][g * 32] : &S.kv.v[c][g * 32]);
+#pragma unroll
+                        for (int j = 0; j < 32; ++j) dstw[j] = __funnelshift_r(w[j], w[j + 1], sh);
+                        sc = __half2float(__ushort_as_half(*reinterpret_cast<const uint16_t*>(blk)));
+                    }
                 } else {
                     __half* dst = kv == 0 ? &S.kv.k[c][g * 128] : &S.kv.v[c][g * 128];
                     if (r >= 0) {
@@ -642,6 +672,15 @@ __global__ void __launch_bounds__(THREADS, (KV_MODE == 5 && TIER == kTurbo4) ? 3
                         const uint32_t w0 = S.kv.k[cb + gid][word], w1 = S.kv.k[cb + gid][word + 1];
                         b[0] = tq4_lut32((w0 >> (8 * tig)) & 0xFFu);
                         b[1] = tq4_lut32((w1 >> (8 * tig)) & 0xFFu);
+                    } else if constexpr (Smem<KV_MODE, PF, TIER>::RAW8) {
+                        // dims k0+2*tig..+1 and +8..+9: turbo8 is one byte/dim, so a b register (half2) is
+                        // two consecutive code bytes. byte (k0&127)+2*tig of group k0>>7; the pair is a u16
+                        // window at byte parity 2*(tig&1) of word (k0>>7)*32 + ((k0&127)>>2) + (tig>>1).
+                        const int word = (k0 >> 7) * 32 + ((k0 & 127) >> 2) + (tig >> 1);
+                        const uint32_t sh = 16u * (unsigned) (tig & 1);
+                        const uint32_t w0 = S.kv.k[cb + gid][word], w1 = S.kv.k[cb + gid][word + 2];
+                        b[0] = tq8_lut32((w0 >> sh) & 0xFFFFu);
+                        b[1] = tq8_lut32((w1 >> sh) & 0xFFFFu);
                     } else if constexpr (KV_MODE != 0 && KV_MODE != 5) {   // modes 1, 3, 4: the K side is INT8 codes
                         b[0] = i8x2_to_h2(*reinterpret_cast<const uint16_t*>(&S.kv.k[cb + gid][k0 + 2 * tig]));
                         b[1] = i8x2_to_h2(*reinterpret_cast<const uint16_t*>(&S.kv.k[cb + gid][k0 + 2 * tig + 8]));
@@ -760,6 +799,17 @@ __global__ void __launch_bounds__(THREADS, (KV_MODE == 5 && TIER == kTurbo4) ? 3
                         const uint32_t hB = (tq4_lut32((S.kv.v[cA + 1][widx] >> sh) & 0xFFu) >> halfsel) & 0xFFFFu;
                         const uint32_t hC = (tq4_lut32((S.kv.v[cB][widx] >> sh) & 0xFFu) >> halfsel) & 0xFFFFu;
                         const uint32_t hD = (tq4_lut32((S.kv.v[cB + 1][widx] >> sh) & 0xFFu) >> halfsel) & 0xFFFFu;
+                        b[0] = hA | (hB << 16);
+                        b[1] = hC | (hD << 16);
+                    } else if constexpr (Smem<KV_MODE, PF, TIER>::RAW8) {
+                        // dim d of two cells per b register: turbo8 one byte/dim, byte (d&127) of group
+                        // d>>7, word (d>>7)*32 + ((d&127)>>2), byte position (d&127)&3. One half per cell.
+                        const int widx = (d >> 7) * 32 + ((d & 127) >> 2);
+                        const unsigned sh = 8u * (unsigned) ((d & 127) & 3);
+                        const uint32_t hA = (uint32_t) __half_as_ushort(d_pa_tq8_cb_h[(S.kv.v[cA][widx] >> sh) & 0xFFu]);
+                        const uint32_t hB = (uint32_t) __half_as_ushort(d_pa_tq8_cb_h[(S.kv.v[cA + 1][widx] >> sh) & 0xFFu]);
+                        const uint32_t hC = (uint32_t) __half_as_ushort(d_pa_tq8_cb_h[(S.kv.v[cB][widx] >> sh) & 0xFFu]);
+                        const uint32_t hD = (uint32_t) __half_as_ushort(d_pa_tq8_cb_h[(S.kv.v[cB + 1][widx] >> sh) & 0xFFu]);
                         b[0] = hA | (hB << 16);
                         b[1] = hC | (hD << 16);
                     } else if constexpr (KV_MODE == 1 || KV_MODE == 4) {
