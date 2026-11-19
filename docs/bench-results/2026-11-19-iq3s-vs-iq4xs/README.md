@@ -50,3 +50,29 @@ tg@46080(128), pp@32K(1), needle@32k depths 10/50/90. Harness: model_ab.py.
    (the PLE table lives there; probe fine).
 
 House serve restored on iq4 after the run (7075 experts, health ok).
+
+
+## Live agent traffic at 200K+ (2026-11-19 ~11:12 EST, post-switch)
+
+Hermes agent session on the switched serve, real tool-call work (web_search,
+fact_store), 199,655-token cold prompt growing to 207,647 over four turns:
+
+| turn | prompt | reused | new read | gen tok/s | drafts accepted | hit |
+|------|--------|--------|----------|-----------|-----------------|-----|
+| 1 (cold) | 199,655 | 0 | 76 s (~2627 t/s) | ~84 (gen only) | - | 83.5% |
+| 2 | 204,671 | 200,492 | 4,179 in 2.8 s | 93.2 | 642/951 = 67.5% | 92.7% |
+| 3 | 206,217 | 204,666 | 1,551 in 1.7 s | 93.6 | 493/755 = 65.3% | 94.1% |
+| 4 | 207,647 | 206,212 | 1,435 in 1.7 s | 91.2 | 207/300 = 69.0% | - |
+
+1. Steady-state 91-94 tok/s at 206-207K context, 92-94% expert hit — the
+   whole-model-pinned config holding up at extreme depth.
+2. Draft acceptance 65-69% LIVE at 200K+ — better than the A/B's 55% @46K
+   (repetitive synthetic lighthouse text) and better than IQ4_XS's 64% deep
+   synthetic. The acceptance concern from the switch does not materialize
+   in real agent work; suffix drafts (tool-call echo windows) accept ~45-50%.
+3. Conversation cache reuse: turn 2 resumed 200,492 tokens and read only the
+   4,179-token suffix; later turns read ~1.5K in ~1.7 s. A 200K conversation
+   costs ~2 s per turn, not a 76 s re-read. 6 checkpoints per turn.
+4. Console progress doubles (same count ~10 s apart) are the server's 10 s
+   quiet heartbeat between ~12 s chunks (auto picked ~30.6K chunks for the
+   200K prompt), not stalls.
