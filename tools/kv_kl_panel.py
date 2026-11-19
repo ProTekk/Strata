@@ -29,13 +29,13 @@ Metrics per text and arm (all joined by position against the int8 dump):
     ~/Strata/.venv/bin/python tools/kv_kl_panel.py compare   # the table (no GPU)
 
 Texts: code (512), document (1024), chat (1024), document-8K (8192) - the 9/27 panel's set.
-Expert determinism follows bench/results/2026-09-27-esp/esp_kl.py: --prefill KEPT (a native pack needs
+Expert determinism follows docs/bench-results/2026-09-27-esp/esp_kl.py: --prefill KEPT (a native pack needs
 it), --adapt-swaps 0, --adapt-every 0, --pcie-frac 0, --expert-cache 4000 (the arms must see the same
 experts). Arms default to q4_0,turbo4,turbo2tcq against the int8 reference (override: --arms turbo4;
 the reference always runs). Engine/config default to the port build and the live config. run()
 validates every dump - exit code, timeout, row count, position sequence, target alignment - and
 deletes a bad one, so `compare` can only see files that passed; compare refuses to run with any dump
-missing. The texts, dumps (.logpos) and logs live under bench/results/2026-10-09-turbo-kv/kl/.
+missing. The texts, dumps (.logpos) and logs live under docs/bench-results/2026-10-09-turbo-kv/kl/.
 """
 from __future__ import annotations
 
@@ -48,9 +48,9 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-S = ROOT / "bench" / "results" / "2026-10-09-turbo-kv" / "kl"
+S = ROOT / "docs" / "bench-results" / "2026-10-09-turbo-kv" / "kl"
 STRATA = Path.home() / "Strata"
-sys.path.insert(0, str(STRATA / "tools"))          # strata_tokenizer (pure Python)
+sys.path.insert(0, str(STRATA / "terminal" / "tools"))          # strata_tokenizer (pure Python)
 
 ENGINE = ROOT / "build" / "strata"
 CONFIG = STRATA / "strata-unsloth-ud-iq4_xs.json"
@@ -77,7 +77,7 @@ def tokenizer():
 def text_corpus(kind: str) -> str:
     if kind == "code":
         parts = []
-        for p in sorted((ROOT / "src" / "kernels" / "cuda").glob("kv_*.cu")):
+        for p in sorted((ROOT / "engine" / "src" / "kernels" / "cuda").glob("kv_*.cu")):
             parts.append(f"// === {p.name} ===\n" + p.read_text(errors="replace"))
         return "\n".join(parts)
     if kind in ("doc", "doc8k"):
@@ -85,7 +85,7 @@ def text_corpus(kind: str) -> str:
         for p in sorted((ROOT / "docs").rglob("*.md")):
             parts.append(p.read_text(errors="replace"))
         if kind == "doc8k":     # the 8K arm needs more prose than docs/ alone holds
-            for p in sorted((ROOT / "src").rglob("*.hpp")):
+            for p in sorted((ROOT / "engine" / "src").rglob("*.hpp")):
                 parts.append(p.read_text(errors="replace"))
         return "\n\n".join(parts)
     if kind == "chat":
