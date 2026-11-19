@@ -1,0 +1,9 @@
+code iq4: exit 0 in 75s
+code iq3: exit 0 in 66s
+doc iq4: exit 0 in 483s
+doc iq3: exit 0 in 84s
+chat iq4: exit 0 in 82s
+chat iq3: exit 0 in 74s
+doc8k iq4: exit 0 in 128s
+doc8k iq3: exit 0 in 121s
+RUN_EXIT=0
