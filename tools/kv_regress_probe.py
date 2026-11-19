@@ -6,7 +6,7 @@ two builds can be compared token-for-token: identical spec-off texts + differing
 acceptance = the drafter side moved; differing spec-off texts = the main model moved.
 
     ~/Strata/.venv/bin/python tools/kv_regress_probe.py --engine ~/strata-prebase/build/strata \
-        --kv turbo4 --port 8091 --out bench/results/<dir>/regress [--no-spec] [--depth 46080]
+        --kv turbo4 --port 8091 --out docs/bench-results/<dir>/regress [--no-spec] [--depth 46080]
 """
 from __future__ import annotations
 
