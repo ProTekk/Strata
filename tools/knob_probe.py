@@ -5,7 +5,7 @@ check for bitwise knobs), expert-cache hit rate and knob log lines scraped from 
 
     ~/Strata/.venv/bin/python tools/knob_probe.py --rounds 3 \
         --arm daily STRATA_ATTN_DAILY=1 --arm ram4 STRATA_RAM_ADAPT=4 \
-        --out bench/results/<dir>/knob_probe.jsonl
+        --out docs/bench-results/<dir>/knob_probe.jsonl
 
 Arms alternate within each round (order flips per round) to spread machine-state drift, the
 kv-grow/route-resident protocol. Graceful wrapper stop per boot (keeps the shutdown summaries).

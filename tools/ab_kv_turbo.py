@@ -10,7 +10,7 @@ Throughputs come from the server's own timings block, never from wall-clock divi
 
 Configs are generated per arm from the live config (exe -> the port build, --kv swapped, reasoning budget
 set so answers are not truncated to thinking). Writes JSONL next to this file's --out (default
-bench/results/2026-10-09-turbo-kv/ab.jsonl) and prints per-arm medians. The GPU must be free (the live
+docs/bench-results/2026-10-09-turbo-kv/ab.jsonl) and prints per-arm medians. The GPU must be free (the live
 server stopped); each round costs roughly rounds x arms x (boot + ~15 min).
 """
 from __future__ import annotations
@@ -26,7 +26,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 STRATA = Path.home() / "Strata"
-S = ROOT / "bench" / "results" / "2026-10-09-turbo-kv"
+S = ROOT / "docs" / "bench-results" / "2026-10-09-turbo-kv"
 ENGINE = ROOT / "build" / "strata"
 LIVE = STRATA / "strata-unsloth-ud-iq4_xs.json"
 PY = STRATA / ".venv" / "bin" / "python"
@@ -130,7 +130,7 @@ def one_arm_round(kv: str, port: int, out, rounds: int, round_i: int, s_dir: Pat
                               "prompt_n": t.get("prompt_n"), "pp": t.get("prompt_per_second")}) + "\n")
         out.flush()
         for length in ("32k", "128k"):
-            r = subprocess.run([str(PY), str(ROOT / "tools" / "needle_bench.py"), "--lengths", length,
+            r = subprocess.run([str(PY), str(ROOT / "terminal" / "tools" / "needle_bench.py"), "--lengths", length,
                                 "--depths", "10,50,90", "--url", f"http://127.0.0.1:{port}"],
                                capture_output=True, text=True, timeout=7200)
             out.write(json.dumps({"round": round_i, "arm": kv, "case": f"needle@{length}",
