@@ -1,0 +1,65 @@
+PICKED e8799a2c6fc975ee27d012847ab44876e8edf81c kv_turbo: TurboQuant KV codec core (turbo8/4/3tcq/2tcq/1tcq)
+PICKED 366ac7b46dbc444553a0f2924f67d65ff988a68f kv_turbo: engine wiring - --kv turbo*, storage seams, fused read path (KV_MODE 4), snapshots
+PICKED 6f666e67d4f12efda78ad920b9aca1947d395c07 kv_turbo: fused decode on the fast path; turbo run-length guard in kv_stream
+PICKED 2342383cb9f05f23998e66749a4aeccd09bf0c0f kv_turbo: pin the FP tree against FMA contraction on both sides of the parity gate
+PICKED f9dcc3852f3f0e0019f90adc5b017567b391aa48 kv_turbo: tensor-core prompt attention (KV_MODE 5) for all five tiers
+PICKED e8077e83747f44d97a74b3f39a45f901043c0745 cmake: register qsa_prompt_attn_parity with ctest
+PICKED 55c0b3f027dd903662eef733ce1a55e3580bec05 kv_turbo: fix the mode-5 gather - L1 tables, group-granular decode, honest FP16 bar
+PICKED 21868130e7937694235dd9769b7ab1994eacd111 bench: Phase 6 harness - KL panel and the server-side KV A/B driver
+PICKED 682e6bd2c075e7ccac6ae5708edb090da2710090 bench: fix the ab_kv_turbo summary printer (KeyError on pp-only records)
+PICKED a9b945213ea20bd135621bc4bbd2a93eebfc4c0d kl_panel: the native pack's teacher-forced path - STRATA_LOGPOS through the serial verify windows
+PICKED 4f4aa8e87e5e604746cbeab0c6e518b0700608c9 bench: the TurboQuant KV port's first A/B and the quality gate's receipts
+PICKED d9fcf0f0de8115dbc2ede4eee46cf5fa96c27389 bench: the static SASS profile of the mode-5 gather
+PICKED e37996797f195bbff81053a5de57fb711fe29a6f bench: the ncu profile - mode 5 is latency-bound at 8.33% occupancy
+PICKED b895815eacf811ddff982cdacf67a13c4d1edbb4 bench: the CH=16 occupancy probe is negative - reverted
+PICKED 41473a0486670e8fc8a4c974479e92f145425690 kv_turbo: fold the block norm into ks/vs; pre-rounded half LUTs in the prompt gather
+PICKED c446f97cd73a994dacc5a8aa6e6475eb4f900065 bench: record the norm-fold + LUT result and the byte-load bottleneck it leaves
+PICKED f4e4a3c31517446836793c691b787d7774a7f4c8 bench: the post-8a50973 KL re-run is byte-identical by construction - the panel runs the verify path, not the prompt gather
+PICKED 69f505eaa64912cbb9b830e13a4bce6841ca1d91 bench: post-kernel end-to-end A/B - PP -11 to -14%, TG at parity, needle 3/3
+PICKED 5099043f495ca43799ca803863201713ca30c8be bench: record the next-step backlog from the 10/10 session
+PICKED f8ced8f234538549ae3fc912fba6dd13cc4d54ff bench: ab_kv_turbo --dir for a fresh results dir; resolve it absolute
+PICKED 2076fc507ddbecd880914ffe5c8454d303494f0a kv_turbo: wide word loads in the mode-5 prompt gather (backlog #3)
+PICKED 242c9bfa7bdd09f9db0fa9e049dda6380e0f84a6 kv_turbo: 32-thread blocks for the vanilla append - 8x the working warps/SM
+PICKED 3121c167b809147b37eb1f890cdd0456c6d3b620 bench: the 10/16 session receipts - rebase baseline, decomposition, both fixes confirmed
+PICKED d2c1810832d57f24a2b13c4a1f52586fc9efce27 kv_turbo: warp-cooperative vanilla encode - compute once, store to every dst
+PICKED 3bd3a4ff0126a781cdca18b20028591ef04fe283 bench: the cooperative-encode receipts - PP penalty -4.1..-4.8%, backlog items 4-6 updated
+PICKED bd03a605fd6e1d7046baec8432a6aeb894581b7c kv_turbo: decode tables to __device__ globals - divergent indices belong in L1
+PICKED d5d8d8385a59129d546177d88f60011a6b1daab0 bench: backlog 6 closed with receipts; 7 (rotation fusion) and 8 (gather LUT variants) filed
+PICKED 38d4e9c965e48f20aad1b00f519e3196c31b1947 bench: the gather LUT micro-variants are negative - smem copy and shfl table both reverted, recorded
+PICKED 976f6cbbafe4a85ca2e8f12e6b326bb64027659e kv_turbo: raw-block staging for the turbo4 prompt gather (backlog #4) - mode 5 now beats q4_0
+PICKED 13dcf47e27e4acec3476c2961f3bfcbf29ecdbde bench: the raw-staging A/B - turbo4 at q4_0 parity on PP, TTFT and TG
+PICKED 878e5124b6bf05129891026e9ac551a60f465c65 mtp: the drafter's KV goes turbo - the INT8 fallback is retired (Phase 2 closed)
+PICKED 82341b131b9c579eab9189eaeb4019f75bd688b8 bench: the drafter-turbo A/B - acceptance unchanged, PP +1.1..+1.2%, footprint win banked
+PICKED bdfe899e4b7871433675e3e76758acb92c8bec3e bench: the config probe - vram-reserve 896 adopted (warnings gone, zero speed cost), pool-workers overrides rejected on this rig
+PICKED ce8a47a855fa37c57b2982cd254f638e58fb0c01 layer: the elastic K/V pools carry the gather's overread tail - the exact-chunk-boundary fault is closed
+PICKED f8ddd67c849363d2f5b95997fed194b436117abe bench: the evening decompositions - PP/TG kernel breakdowns, the JCAP probe, the elastic receipt, backlog 10-14
+PICKED 4a76d931c48dae871dd79e1a4c6ba3ae48ffb44e bench: kv-grow adopted (+5.3% tg at house depth, 6-boot confirmed), fuse knobs neutral, warm spin re-diagnosis
+PICKED e3af58ebc500209d3224b4b215d2d38d8f1bebfd bench: route-resident 0.25 adopted (+4.5% tg mean, +7.7% continuation, needle 6/6 gate) - probes and warm TG capture archived
+PICKED f3a715a93eb8eca574128201e583adcaae2fda98 kv_turbo: restore the TIER-LAST warning comment - it lived in the 10/16 merge commit's resolution, which the v0.1.45 rebase flattens away
+PICKED 33fe5a23650784d21f55dbb12709f7ad4b01b58a bench: the v0.1.45 rebase receipts - NEWHASH bitwise identical, ctest 28/28, 3-round A/B on a fresh control (PP/TTFT parity, needle 18/18; the TG-at-depth acceptance shift flagged for backlog)
+PICKED 3ead4b2ea9a7dc39dce275d7db052224cd92c236 bench: the acceptance-shift hunt is closed - not the merge: old and new builds emit identical text and bitwise-identical warmup state (STRATA_STATE_HASH); the 46K state hashes differ on residency-coupled expert rounding (GPU cache vs CPU, tail-skip default), which moves min-p draft acceptance across DAYS on the SAME binary (old build: 22/24 on 10/16, 19/24 today); probe tool + runs archived
+PICKED ecc2a6de4b11d918780c223374c36cc1c97a32f4 bench: the v0.1.45 knob probes - ATTN_DAILY=1 adopted for the house serve (+3.5% tg@46K, 6 alternating boots, bit-exact: identical reply hashes and draft counters; 250K sanity clean at pp 2386/tg 88.0, drafts 25/28); RAM_ADAPT=4 rejected dead neutral (86.67 vs 86.67 - warm decode is launch-bound, not arrival-bound); knob_probe tool archived
+PICKED 800527d16d9e225450c7f63bba2dd16353b0dc67 mmproj-swap branch: vision on demand at 262k via --kv-resident, not --kv-grow
+PICKED-RESOLVED 6dbe0f8db (ALLOWED+i8 coexist)
+PICKED b57275d0957099d58c8e770174a4ed69a09d8373 toolchain gates: ALLOWED carries an sm_86 entry for v0.2.12's pipelined IQ4 W4A8 MMQ kernel (STACK 8..40 across the TILE_K 96..128 instantiations, measured on the house 3090, CUDA 13.3)
+PICKED cb5258e7b89c50d4eecc406d7919d3cd8dfb93b6 [Engine] kv turbo: drop the dead third-byte load in k=3 TCQ state reads
+PICKED 05aac1043be614470b93dab919cb198d96afd7db [Engine] kv turbo: TCQ encode codebooks and sign arrays out of __constant__
+PICKED c14a93f4815d3fef1648d8c7d47df25ec819dd1b [Benchmark] 2026-11-11 tq-opt receipts: Tasks 0-3, 5, 7 on merge/v0.2.12
+PICKED 576fc79b0e2bfa4f0b70180d91a373bac9be2b95 [Engine] qsa decode: wide word loads in the vanilla turbo load8 readers
+PICKED 1c93640a98311f9dd79cf9d16e98f3ac32fa7e1f [Benchmark] tq-opt: Task 6 receipts (decode wide loads) + Jacob's priority decisions
+PICKED e82ea0f225f8104fbdd33bd54c79666d185c0e7b [Engine] qsa prompt: fuse the turbo forward+inverse rotations (STRATA_TURBO_FUSE_ROT, opt-in)
+PICKED 018da601ea0b8bd6e64423cdd8ef8fc729181ed1 [Benchmark] tq-opt: Task 8 PP rotation-fusion receipts (pieces 1+2)
+PICKED 15d7230ef01013a4f21af884a55f2d37061f6957 [Engine] dflash2: clear the gemm4_rows small-block spills (STACK 16 -> 0)
+PICKED c6711a52a8746c508923e13127b7f0450fc03414 [Engine] qsa decode: fuse the turbo inverse rotation into the merge epilogue (STRATA_TURBO_FUSE_ROT)
+PICKED d4ce328fb184cd1fec8d7ca7ea5b6728e8c7c17a [Engine] kv turbo: gather fallback vanilla codebooks out of __constant__ (Task 11)
+PICKED 4cbd4cc0e651d957f4c4c0005e1b9262879c687d [Benchmark] tq-opt: dflash2 spill fix, Task 8 piece 3 (TG inverse fusion), Task 11 receipts
+PICKED 2a254c6539c1cc91c06af664c801ee32ee6edb5f [Engine] rope: fuse the turbo forward rotation into the norm+rope epilogue (STRATA_TURBO_FUSE_ROT)
+PICKED b4b039ecb6694e9a19ccfc961c5bab55d62302cb [Benchmark] tq-opt: Task 8 piece 4 receipts - rotation fusion complete
+PICKED d820030135dfbaa5a8d0258103fafa96512407b4 [Benchmark] tq-opt: fusion adoption A/B (6-boot house protocol) - parity, not adopted
+PICKED cb8a7de95548819ce6d7f4d6dfae2595a1742ec5 [Engine] qsa prompt: RAW8 raw-block staging for turbo8 (mirror of RAW4)
+PICKED b556e5194a90267378e0164e61beb419e1822143 [Layout] adapt the TurboQuant fork to 0.2.16's top-level move
+PICKED e8f38d6a05cd0d6e2ba1c3e562f7fe579e7588b8 [Benchmark] v0.2.16 rebase receipts: parity 5/5, same-night engine A/B, adoption boot
+PICKED 9c72aa6c47aeccbdb311ec16a2e06bc5f5d78677 [Benchmark] IQ3_S vs IQ4_XS model A/B: mirrored configs, 2 alternating rounds
+PICKED 8e9d3073c309ee428d72cba0a3f41f3155915de9 [Benchmark] model KL panel: huihui IQ3_S vs UD IQ4_XS (teacher-forced, top-20)
+PICKED cf873e0a53bfa7bc0265c0fc654403cea8cd80c1 [Benchmark] IQ3_S live agent traffic at 200K+: 91-94 tok/s, acceptance 65-69%
+PICKED 3b5ceffdb5185eec6b28cfeb64922988021ca382 [Benchmark] two-slot concurrency on IQ3_S: works, but FIFO wins on this rig

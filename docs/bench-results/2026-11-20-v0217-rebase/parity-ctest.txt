@@ -1,0 +1,15 @@
+Valid gate run 2026-11-20 09:34 (serve down, GPU free), worktree build-check, ctest -R 'kv_turbo_parity|qsa_prompt_attn_parity|qsa_merge_daily_parity|rope_parity|gdn_state16_parity' --output-on-failure:
+
+1/6 Test  #69: qsa_prompt_attn_parity ...........   Passed  18.19 sec
+2/6 Test  #70: kv_turbo_parity ..................   Passed   1.65 sec
+3/6 Test  #75: qsa_merge_daily_parity_default ...   Passed   1.59 sec
+4/6 Test  #76: qsa_merge_daily_parity_daily .....   Passed   1.48 sec
+5/6 Test  #99: gdn_state16_parity ...............   Passed   0.27 sec
+6/6 Test #144: rope_parity ......................   Passed   0.16 sec
+
+100% tests passed, 0 tests failed out of 6
+Total Test time (real) = 23.37 sec
+
+NOTE: a 09:41 re-run with the house serve back up failed qsa_prompt_attn_parity
+("malloc fuse: out of memory") — VRAM contention with the live serve, not a
+code regression. Never re-run GPU parity while the serve holds the card.
