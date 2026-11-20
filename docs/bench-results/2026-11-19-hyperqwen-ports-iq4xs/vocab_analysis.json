@@ -1,0 +1,26 @@
+{
+ "vocab": 248320,
+ "base_ids": 106299,
+ "corpus_occurrences": 2505104,
+ "corpus_distinct": 36488,
+ "base_coverage_all": 0.9640665617076177,
+ "base_coverage_assistant": 0.9628440537476537,
+ "base_scripts": {
+  "han": 55328,
+  "kana": 5476,
+  "hangul": 6807,
+  "cjk_punct": 231,
+  "cyrillic": 142
+ },
+ "saturation": {
+  "10000": 0.9505916720423583,
+  "20000": 0.9860919945838575,
+  "30000": 0.997307497014096
+ },
+ "c995_ids": 27110,
+ "c99_ids": 22415,
+ "base_nonlatin": 66071,
+ "union_ids": 93179,
+ "union_coverage_all": 0.9950057961665464,
+ "c995_coverage_all": 0.9950002075762124
+}

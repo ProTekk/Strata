@@ -11,7 +11,7 @@ namespace strata::kernels {
 // Four-tap convolution, then FP32 fast-math SiLU. History is [channels,3], oldest
 // first; weights are [channels,4]. Both outputs are required, mutually disjoint,
 // and disjoint from input/weights/history. History must not alias other spans.
-void native_gdn_conv_silu(float* history, const float* input, const float* weights,
+void native_gdn_conv_silu(void* history, const float* input, const float* weights,
                           float* raw_output, float* silu_output, int64_t channels,
                           int64_t d_conv, void* stream);
 
