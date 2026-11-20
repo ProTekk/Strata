@@ -206,7 +206,7 @@ uint64_t session_bytes(const ModelGeometry& g, int64_t max_cells, int64_t k, int
     const bool omit_scr = shared_kv != nullptr && shared_kv->borrow_scratch;
     uint64_t n = 0;
     if (!omit_scr) n += gdn_buffers_bytes(g);
-    if (!g_slot_gdn_elastic) n += (uint64_t) gdn_n * gdn_state_floats(g) * 4;
+    if (!g_slot_gdn_elastic) n += (uint64_t) gdn_n * gdn_state_floats(g) * strata::kernels::gdn_state_elem();
     // One QSA state carries the RoPE table; the others borrow it (P7: 64 MiB per layer at 262K).
     // Slim/shared batch slots borrow the stage's main session RoPE table and omit single-token scratch.
     if (g.n_qsa_layers() > 0)
@@ -327,7 +327,7 @@ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void
     }
     s.gdn_vmm_idx = -1;
     s.gdn_vmm_bytes = 0;
-    const uint64_t gdn_bytes = (uint64_t) s.gdn_alloc * gdn_state_floats(g) * 4;
+    const uint64_t gdn_bytes = (uint64_t) s.gdn_alloc * gdn_state_floats(g) * strata::kernels::gdn_state_elem();
     if (g_slot_gdn_elastic && gdn_bytes > 0) {
         auto pool = std::make_unique<GdnElasticPool>();
         pool->bytes = gdn_bytes;
@@ -336,7 +336,7 @@ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void
                          (unsigned long long) ((gdn_bytes + (1ULL << 20) - 1) >> 20));
             return 0;
         }
-        s.gdn_state = (float*) pool->range.base();
+        s.gdn_state = (void*) pool->range.base();
         s.gdn_vmm_bytes = gdn_bytes;
         int32_t slot_idx = -1;
         for (size_t i = 0; i < g_gdn_pools.size(); ++i) {
@@ -348,7 +348,7 @@ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void
         }
         s.gdn_vmm_idx = slot_idx;
     } else {
-        s.gdn_state = (float*) take(gdn_bytes);
+        s.gdn_state = (void*) take(gdn_bytes);
     }
 
     // the QSA states are separate allocations carved from one arena, because `QsaState` is a struct of
@@ -631,7 +631,7 @@ void session_zero(SessionState& s, const ModelGeometry& g, const float* R_init, 
     }
     // every owned GDN layer's recurrence and conv history (skip unmapped elastic VMM GDN; zeroed on map)
     if (s.gdn_state != nullptr && session_gdn_elastic_is_mapped(s))
-        cudaMemsetAsync(s.gdn_state, 0, (size_t) s.gdn_alloc * gdn_state_floats(g) * 4, cs);
+        cudaMemsetAsync(s.gdn_state, 0, (size_t) s.gdn_alloc * gdn_state_floats(g) * strata::kernels::gdn_state_elem(), cs);
     if (!s.reset_gdn_deferred(stream)) { std::fprintf(stderr, "session_zero: deferred GDN reset failed\n"); std::abort(); }
     // and every owned QSA layer's cache and indexer
     for (int64_t j = 0; j < s.qsa_alloc; ++j) qsa_state_zero(s.qsa_states[s.qsa_ord0 + j], g, stream);
@@ -652,8 +652,8 @@ void gdn_point_at(const ModelGeometry& g, int64_t layer, SessionState& s) {
     if (is_qsa_layer(g, layer)) return;
     int64_t gdn_index = 0;
     for (int64_t l = 0; l < layer; ++l) if (!is_qsa_layer(g, l)) ++gdn_index;
-    s.gdn.state = s.gdn_state + (size_t) (gdn_index - s.gdn_ord0) * gdn_state_floats(g);
-    s.gdn.conv_state = s.gdn.state + (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size;
+    s.gdn.state = gdn_row(s, gdn_index, g);
+    s.gdn.conv_state = gdn_conv_row(s, gdn_index, g);
 }
 
 /// The per-token staging every QSA layer's captured H2D reads FROM.  Must run before each replay: the graphs
@@ -1302,8 +1302,8 @@ bool session_token(const WeightTable& tables, const ModelGeometry& g, int64_t po
         // shared scratch at the right slice before each call.  Sharing one state across 36 layers would make
         // every layer start from the previous layer's recurrence, which produces a perfectly finite answer.
         if (!is_qsa_layer(g, l)) {
-            s.gdn.state = s.gdn_state + (size_t) gdn_index * gdn_state_floats(g);
-            s.gdn.conv_state = s.gdn.state + (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size;
+            s.gdn.state = gdn_row(s, gdn_index, g);
+            s.gdn.conv_state = gdn_conv_row(s, gdn_index, g);
             ++gdn_index;
         }
 

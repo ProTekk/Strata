@@ -53,7 +53,7 @@ struct GdnShapes {
 ///
 /// The head pairing is `h % h_k` (MODULO), not `h / (h_v/h_k)` (INTERLEAVE).  `ref/gdn.py` PROPERTY 8 and 11
 /// pin this and the test re-pins it, because both conventions produce well-formed output.
-void gdn_step(float* state, const float* q, const float* k, const float* v, const float* gate,
+void gdn_step(void* state, const float* q, const float* k, const float* v, const float* gate,
               const float* beta, float* o, const GdnShapes& s, void* stream);
 
 /// `ggml_ssm_conv` with the carried state prepended.  Updates `conv_state` in place.
@@ -69,7 +69,7 @@ void gdn_step(float* state, const float* q, const float* k, const float* v, cons
 ///   out[c] = sum_{i<d_conv} inp[i][c] * kW[c*d_conv + i],  inp = [conv_state | x]
 ///
 /// `kernel[0]` reads the OLDEST state row and the new input lands in the LAST state row.
-void gdn_conv_step(float* conv_state, const float* x, const float* kW, float* out, int64_t channels,
+void gdn_conv_step(void* conv_state, const float* x, const float* kW, float* out, int64_t channels,
                    int64_t d_conv, void* stream);
 
 /// `build_gdn_l2_norm`: `x / sqrt(sum(x^2) + eps)`, over the LAST axis.

@@ -347,7 +347,7 @@ bool checkpoint_save(ConversationCheckpoint& c, const SessionState& ss, const Mo
     if (atr) std::fprintf(stderr, "strata parktrace: save vectors %s, resize %.2f ms, %ld faults, gdn %zu MB at %p (%s)\n", ready ? "ready" : "fresh",
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - r0).count(),
         conversation_trace::thread_minflt() - rf0, c.gdn.size() >> 20, (const void*) c.gdn.data(), conversation_trace::where(c.gdn.data()));
-    if (ckpt_async_on() && c.gdn.size() >= ((size_t) 1 << 20)) {
+    if (ckpt_async_on() && !strata::kernels::gdn_state16_enabled() && c.gdn.size() >= ((size_t) 1 << 20)) {
         CkptAsync& a = ckpt_async();
         // #6075: one owner from here to the launch.  The staging buffer, its pinned twin, the stream and the VRAM slots
         // are one set for the process, and a layer split saves its stages' parts on several threads: a save that resized
@@ -416,7 +416,16 @@ bool checkpoint_save(ConversationCheckpoint& c, const SessionState& ss, const Mo
             staged = true;
         }
     }
-    if (!staged && !copy(c.gdn.data(), ss.gdn_state, c.gdn.size(), error)) return false;
+    if (!staged) {
+        if (strata::kernels::gdn_state16_enabled()) {
+            // fp16 device state -> fp32 image (the on-disk format stays fp32): D2H half the bytes, host expand
+            const size_t n = c.gdn.size() / 4;
+            std::vector<uint16_t> tmp(n);
+            if (!copy(tmp.data(), ss.gdn_state, n * 2, error)) return false;
+            float* dst = (float*) c.gdn.data();
+            for (size_t i = 0; i < n; ++i) dst[i] = strata::kernels::gdn_h2f(tmp[i]);
+        } else if (!copy(c.gdn.data(), ss.gdn_state, c.gdn.size(), error)) return false;
+    }
     const auto s0 = std::chrono::steady_clock::now();
     const bool ok = [&] {
         // STRATA_CKPT_GATHER=1: the small vectors through one device gather and one copy (else one copy each)
@@ -475,14 +484,22 @@ bool conversation_checkpoint_restore(const ConversationCheckpoint& c, SessionSta
         for (VramSlot& x : vram_slots().s)
             if (x.tag == c.dev_tag && x.dev == dev && x.n == cgdn.size()) {
                 x.used = ++vram_slots().clock;
-                if (!copy(ss.gdn_state, x.p, cgdn.size(), error)) return false;
+                if (strata::kernels::gdn_state16_enabled())
+                    strata::kernels::gdn_state_compress((const float*) x.p, ss.gdn_state, cgdn.size() / 4, nullptr);
+                else if (!copy(ss.gdn_state, x.p, cgdn.size(), error)) return false;
                 from_slot = true;
                 break;
             }
     }
     if (!from_slot) {
         conversation_checkpoint_join(cgdn.data());
-        if (!copy(ss.gdn_state, cgdn.data(), cgdn.size(), error)) return false;
+        if (strata::kernels::gdn_state16_enabled()) {
+            const size_t n = cgdn.size() / 4;
+            std::vector<uint16_t> tmp(n);
+            const float* src = (const float*) cgdn.data();
+            for (size_t i = 0; i < n; ++i) tmp[i] = strata::kernels::gdn_f2h(src[i]);
+            if (!copy(ss.gdn_state, tmp.data(), n * 2, error)) return false;
+        } else if (!copy(ss.gdn_state, cgdn.data(), cgdn.size(), error)) return false;
     }
     if (!copy(ss.ple_hist, cple.data(), cple.size(), error)) return false;
     for (size_t j = 0; j < owned_qsa(ss); ++j) {
@@ -528,7 +545,7 @@ bool conversation_checkpoint_copy(const SessionState& from, SessionState& to, co
         return fail(error, "direct copy between differently carved sessions");
     if (!prepare_deferred(&from, &to, error)) return false;
     auto acopy = [&](void* dst, const void* src, size_t bytes) { return copy(dst, src, bytes, error, queued); };
-    if (!acopy(to.gdn_state, from.gdn_state, zf.gdn) ||
+    if (!acopy(to.gdn_state, from.gdn_state, zf.gdn * strata::kernels::gdn_state_elem() / 4) ||
         !acopy(to.ple_hist, from.ple_hist, from.ple_hist ? zf.ple : 0)) return false;
     for (size_t j = 0; j < owned_qsa(from); ++j) {
         const auto& a = owned(from, j);
