@@ -1893,8 +1893,8 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                     !native_of(wout, v.name("ssm_out.weight"), err))
                     return false;
                 const int64_t gi = gdn_idx[(size_t) l];
-                float* state = ss.gdn_state + (size_t) (gi - ss.gdn_ord0) * gdn_floats;
-                float* conv = state + (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size;
+                void* state = core::gdn_row(ss, gi, g);
+                void* conv = core::gdn_conv_row(ss, gi, g);
                 float* qkv = qkv_L_ + (size_t) gi * MT * C;
                 float* hb = h_L_ + (size_t) gi * MT * C;
                 float* gate = gate_L_ + (size_t) gi * MT * HV;
@@ -1962,8 +1962,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                         const int first = t;
                         while (t < te && brow_[t] == brow_[first]) ++t;
                         SessionState& sx = slot_ss(first);
-                        const float* cx = sx.gdn_state + (size_t) (gi - sx.gdn_ord0) * gdn_floats +
-                                          (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size;
+                        const void* cx = core::gdn_conv_row(sx, gi, g);
                         gdn_conv_l2_multi(cx, qkv + (size_t) first * C, (const float*) wc->data,
                                           hb + (size_t) first * C, (int) C, (int) (2 * HK), EPS, t - first, cs, 0,
                                           keep_rows);
@@ -2006,7 +2005,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                         const int first = t;
                         while (t < te && brow_[t] == brow_[first]) ++t;
                         SessionState& sx = slot_ss(first);
-                        gg.state[gg.n] = sx.gdn_state + (size_t) (gi - sx.gdn_ord0) * gdn_floats;
+                        gg.state[gg.n] = core::gdn_row(sx, gi, g);
                         gg.first[gg.n] = first;
                         gg.ntok[gg.n] = t - first;
                         gg.keep[gg.n] = keep_rows ? one_ : nullptr;   // STRATA_BATCH_SELF_COMMIT: the window keeps its one-row groups itself
@@ -2020,7 +2019,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                         const int first = t;
                         while (t < te && brow_[t] == brow_[first]) ++t;
                         SessionState& sx = slot_ss(first);
-                        float* stx = sx.gdn_state + (size_t) (gi - sx.gdn_ord0) * gdn_floats;
+                        void* stx = core::gdn_row(sx, gi, g);
                         gdn_step_norm_multi(stx, hb + (size_t) first * C, (int) C, gate + (size_t) first * HV,
                                             beta + (size_t) first * HV, z_ + (size_t) first * ZV,
                                             (const float*) wnm->data, EPS, y_ + (size_t) first * ZV,
@@ -3517,7 +3516,7 @@ bool Verifier::capture_commit(std::string& err) {
             if (!norms_ok) ok = false;
             else if (n_gdn > 0)
                 gdn_batched = gdn_commit_layers(
-                    ss.gdn_state + (size_t) (gdn_index - ss.gdn_ord0) * gdn_floats, (int64_t) gdn_floats,
+                    core::gdn_row(ss, gdn_index, g), (int64_t) gdn_floats,
                     (int64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size, qkv_L_ + (size_t) gdn_index * MT * C,
                     MT * C, h_L_ + (size_t) gdn_index * MT * C, MT * C, gate_L_ + (size_t) gdn_index * MT * HV,
                     beta_L_ + (size_t) gdn_index * MT * HV, MT * HV, (int) C, (int) g.ssm_k_heads, (int) HV, (int) MT,
@@ -3565,8 +3564,8 @@ bool Verifier::capture_commit(std::string& err) {
                 }
                 const WeightRef* wnm = need(v, "ssm_norm.weight", err);
                 if (!wnm) { ok = false; break; }
-                float* state = ss.gdn_state + (size_t) (gdn_index - ss.gdn_ord0) * gdn_floats;
-                float* conv = state + (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size;
+                void* state = core::gdn_row(ss, gdn_index, g);
+                void* conv = core::gdn_conv_row(ss, gdn_index, g);
                 const float* qkv = qkv_L_ + (size_t) gdn_index * MT * C;
                 gdn_conv_commit(conv, qkv, (int) C, commit_, cs_);
                 gdn_step_norm_multi(state, h_L_ + (size_t) gdn_index * MT * C, (int) C, gate_L_ + (size_t) gdn_index * MT * HV,
@@ -4827,8 +4826,8 @@ bool Verifier::capture_commit_batch(const int* rows, int S, int hbase, std::stri
                     while (t < S && rows[t] == rows[first]) ++t;
                     SessionState& sx = *slots_[(size_t) rows[first]];
                     const int32_t* keep = commitb_ + (size_t) rows[first] * CB;
-                    float* state = sx.gdn_state + (size_t) (gdn_index - sx.gdn_ord0) * gdn_floats;
-                    float* conv = state + (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size;
+                    void* state = core::gdn_row(sx, gdn_index, g);
+                    void* conv = core::gdn_conv_row(sx, gdn_index, g);
                     gdn_conv_commit(conv, qkv_L_ + (size_t) gdn_index * MT * C + (size_t) first * C,
                                     (int) C, keep, cs_);
                     if (g_batch_gdn_groups && one_row) {
@@ -5020,8 +5019,8 @@ bool Verifier::capture_deferred(const int* rows, int S, int hbase, std::string& 
                         while (t < S && rows[t] == rows[first]) ++t;
                         SessionState& sx = *slots_[(size_t) rows[first]];
                         const int32_t* keep = commitd_ + (size_t) rows[first] * CB;
-                        float* state = sx.gdn_state + (size_t) (gdn_index - sx.gdn_ord0) * gdn_floats;
-                        float* conv = state + (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size;
+                        void* state = core::gdn_row(sx, gdn_index, g);
+                        void* conv = core::gdn_conv_row(sx, gdn_index, g);
                         const int64_t row = gdn_index * R + hbase + first;
                         gdn_conv_commit(conv, dc_qkv_ + (size_t) row * C, (int) C, keep, cs_);
                         // z only feeds the norm's output, which the commit discards (y_dummy_): the window scratch will do

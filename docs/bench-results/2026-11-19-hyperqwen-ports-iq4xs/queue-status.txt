@@ -1,0 +1,8 @@
+build: exit 0
+ctest: exit 0
+ab-fp16: exit 1
+deep: exit 1
+kl: exit 0
+chunk: exit 1
+ab-vocab: exit 0
+QUEUE_DONE

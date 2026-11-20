@@ -17,6 +17,7 @@
 #include "strata/core/hit_hook.hpp"
 #include "strata/core/layer.hpp"
 #include "strata/kernels/cpu/pool.hpp"
+#include "strata/kernels/gdn_state16.hpp"
 
 #include <cuda_runtime.h>
 
@@ -32,7 +33,7 @@ struct SessionState {
     int64_t max_cells = 0;
 
     GdnBuffers gdn;                 ///< the 36 GDN layers share one set of scratch; their STATE is per layer
-    float* gdn_state = nullptr;     ///< (n_gdn_layers, gdn_state_floats)
+    void* gdn_state = nullptr;      ///< (n_gdn_layers, gdn_state_floats) VALUES, fp16 when gdn_state16 is on
 
     QsaState* qsa_states = nullptr;      ///< one per QSA layer
     void* qsa_state_arena = nullptr;
@@ -105,6 +106,18 @@ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void
 void session_release(SessionState& s);
 /// Zeroes every layer's state - the residual to `R_init`, everything else to zero, so a fresh sequence starts
 /// from the reference's own `zeros()`.
+/// Byte address of GDN layer gi's state row (fp16 storage when gdn_state16 is on). gi is the GLOBAL ordinal.
+inline void* gdn_row(const SessionState& s, int64_t gi, const ModelGeometry& g) {
+    const uint64_t floats = (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size +
+                            (uint64_t) g.ssm_conv_channels * (g.ssm_d_conv - 1);
+    return (uint8_t*) s.gdn_state + (size_t) (gi - s.gdn_ord0) * floats * strata::kernels::gdn_state_elem();
+}
+/// The conv-history tail of the same row.
+inline void* gdn_conv_row(const SessionState& s, int64_t gi, const ModelGeometry& g) {
+    const uint64_t rec = (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size;
+    return (uint8_t*) gdn_row(s, gi, g) + (size_t) rec * strata::kernels::gdn_state_elem();
+}
+
 void session_zero(SessionState& s, const ModelGeometry& g, const float* R_init, void* stream);
 
 /// One token: layers 0..47 in order, each a `block_layer`, and the residual is updated in place.

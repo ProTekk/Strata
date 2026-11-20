@@ -3,6 +3,7 @@
 // See include/strata/kernels/gdn.hpp for the state layout (S, h_v, S) and for why the recurrence needs no
 // barrier at all: every line of it touches only one (j, h) column, so one thread owns a column end to end.
 #include "strata/kernels/gdn.hpp"
+#include "strata/kernels/gdn_state16.hpp"
 
 #include <cuda_runtime.h>
 
@@ -40,7 +41,8 @@ __device__ __forceinline__ float sigmoid_f(float x) { return 1.0f / (1.0f + expf
 /// `ks`/`qs` stage `k[idx[h]]` and `q[idx[h]]` for the block's heads.  Within a warp h is constant and j
 /// varies, so the staged row is read with a single broadcast - which is also why the GLOBAL loads of
 /// `q`/`k` are done once per block into shared instead of once per thread.
-__global__ void gdn_step_kernel(float* __restrict__ state, const float* __restrict__ q,
+template<typename ST>
+__global__ void gdn_step_kernel(ST* __restrict__ state, const float* __restrict__ q,
                                 const float* __restrict__ k, const float* __restrict__ v,
                                 const float* __restrict__ gate, const float* __restrict__ beta,
                                 float* __restrict__ o, int S, int h_k, int h_v) {
@@ -72,22 +74,22 @@ __global__ void gdn_step_kernel(float* __restrict__ state, const float* __restri
     for (int hi = 0; hi < nh; ++hi) {
         const int h = h0 + hi;
         const float dec = dec_s[hi], b = beta_s[hi];
-        float* col = state + (size_t) h * S + j;        // (S, h_v, S) with j fastest
+        ST* col = state + (size_t) h * S + j;        // (S, h_v, S) with j fastest
         const size_t stride = (size_t) h_v * S;
 
         // pass 1: decay the state and contract it against k.  Decay BEFORE the update - PROPERTY 5.
         float sk = 0.0f;
         for (int i = 0; i < S; ++i) {
-            const float s = col[(size_t) i * stride] * dec;
-            col[(size_t) i * stride] = s;
+            const float s = gdn_ld(col, (size_t) i * stride) * dec;
+            gdn_st(col, (size_t) i * stride, s);
             sk += s * ks[hi][i];
         }
         const float d = (v[(size_t) h * S + j] - sk) * b;
         // pass 2: the rank-1 update, then read out against q using the UPDATED state
         float dot = 0.0f;
         for (int i = 0; i < S; ++i) {
-            const float s = col[(size_t) i * stride] + ks[hi][i] * d;
-            col[(size_t) i * stride] = s;
+            const float s = gdn_ld(col, (size_t) i * stride) + ks[hi][i] * d;
+            gdn_st(col, (size_t) i * stride, s);
             dot += s * qs[hi][i];
         }
         o[(size_t) h * S + j] = dot;
@@ -96,18 +98,19 @@ __global__ void gdn_step_kernel(float* __restrict__ state, const float* __restri
 
 /// `ggml_ssm_conv`: out[c] = sum_i inp[i][c] * kW[c*d_conv + i], inp = [conv_state | x], and the state slides.
 /// One thread per channel; d_conv is 4, so the serial work per thread is a 4-tap dot and an unrolled shift.
-__global__ void gdn_conv_kernel(float* __restrict__ cs, const float* __restrict__ x,
+template<typename ST>
+__global__ void gdn_conv_kernel(ST* __restrict__ cs, const float* __restrict__ x,
                                 const float* __restrict__ kW, float* __restrict__ out, int C, int dc) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
     if (c >= C) return;
-    float* st = cs + (size_t) c * (dc - 1);
+    ST* st = cs + (size_t) c * (dc - 1);
     const float* w = kW + (size_t) c * dc;
     float acc = 0.0f;
-    for (int i = 0; i < dc - 1; ++i) acc += st[i] * w[i];   // kernel[0] reads the OLDEST state row
+    for (int i = 0; i < dc - 1; ++i) acc += gdn_ld(st, i) * w[i];   // kernel[0] reads the OLDEST state row
     acc += x[c] * w[dc - 1];                                // the new input lands in the LAST tap
     out[c] = acc;
-    for (int i = 0; i < dc - 2; ++i) st[i] = st[i + 1];     // slide: drop the oldest, append the newest
-    st[dc - 2] = x[c];
+    for (int i = 0; i < dc - 2; ++i) gdn_st(st, i, gdn_ld(st, i + 1));     // slide: drop the oldest, append the newest
+    gdn_st(st, dc - 2, x[c]);
 }
 
 /// `build_gdn_l2_norm`, one warp per row: x / sqrt(sum(x^2) + eps) over the last axis.
@@ -150,7 +153,7 @@ __global__ void gdn_out_norm_kernel(const float* __restrict__ o, const float* __
 
 }  // namespace
 
-void gdn_step(float* state, const float* q, const float* k, const float* v, const float* gate,
+void gdn_step(void* state, const float* q, const float* k, const float* v, const float* gate,
               const float* beta, float* o, const GdnShapes& s, void* stream) {
     if (s.S <= 0 || s.h_k <= 0 || s.h_v <= 0) return;
     if (s.S > 128) {
@@ -160,8 +163,12 @@ void gdn_step(float* state, const float* q, const float* k, const float* v, cons
     }
     const dim3 grid((unsigned) ((s.S + JTHREADS - 1) / JTHREADS),
                     (unsigned) ((s.h_v + MAX_H - 1) / MAX_H));
-    gdn_step_kernel<<<grid, JTHREADS, 0, (cudaStream_t) stream>>>(state, q, k, v, gate, beta, o, (int) s.S,
-                                                                  (int) s.h_k, (int) s.h_v);
+    auto run = [&](auto tag) {
+        using ST = decltype(tag);
+        gdn_step_kernel<ST><<<grid, JTHREADS, 0, (cudaStream_t) stream>>>((ST*) state, q, k, v, gate, beta, o,
+                                                                          (int) s.S, (int) s.h_k, (int) s.h_v);
+    };
+    if (gdn_state16_enabled()) run(__half{}); else run(float{});
     if (stream == nullptr) {
         const cudaError_t e = cudaDeviceSynchronize();
         if (e != cudaSuccess) {
@@ -171,12 +178,16 @@ void gdn_step(float* state, const float* q, const float* k, const float* v, cons
     }
 }
 
-void gdn_conv_step(float* conv_state, const float* x, const float* kW, float* out, int64_t channels,
+void gdn_conv_step(void* conv_state, const float* x, const float* kW, float* out, int64_t channels,
                    int64_t d_conv, void* stream) {
     if (channels <= 0 || d_conv < 1) return;
     const int blocks = (int) ((channels + 255) / 256);
-    gdn_conv_kernel<<<blocks, 256, 0, (cudaStream_t) stream>>>(conv_state, x, kW, out, (int) channels,
-                                                               (int) d_conv);
+    auto run = [&](auto tag) {
+        using ST = decltype(tag);
+        gdn_conv_kernel<ST><<<blocks, 256, 0, (cudaStream_t) stream>>>((ST*) conv_state, x, kW, out,
+                                                                       (int) channels, (int) d_conv);
+    };
+    if (gdn_state16_enabled()) run(__half{}); else run(float{});
     if (stream == nullptr) {
         const cudaError_t e = cudaDeviceSynchronize();
         if (e != cudaSuccess) {

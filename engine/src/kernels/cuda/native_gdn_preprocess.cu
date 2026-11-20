@@ -23,6 +23,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 #include "strata/kernels/native_gdn_preprocess.hpp"
+#include "strata/kernels/gdn_state16.hpp"
 #include <cuda_runtime.h>
 #include <cmath>
 #include <cstddef>
@@ -50,12 +51,13 @@ __device__ __forceinline__ float norm_sum(float value, float* sums) {
 }
 __device__ __forceinline__ float sigmoid(float value) { return 1.0f / (1.0f + expf(-value)); }
 
-__global__ void conv_silu(float* __restrict__ history, const float* __restrict__ input,
+template<typename ST>
+__global__ void conv_silu(ST* __restrict__ history, const float* __restrict__ input,
                            const float* __restrict__ weights, float* __restrict__ raw_output,
                            float* __restrict__ silu_output, int channels) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
     if (c >= channels) return;
-    float values[4] = {history[c * 3], history[c * 3 + 1], history[c * 3 + 2], input[c]};
+    float values[4] = {gdn_ld(history, c * 3), gdn_ld(history, c * 3 + 1), gdn_ld(history, c * 3 + 2), input[c]};
     float sum = 0.0f;
 #pragma unroll
     for (int tap = 0; tap < 4; ++tap) sum += values[tap] * weights[c * 4 + tap];
@@ -64,7 +66,7 @@ __global__ void conv_silu(float* __restrict__ history, const float* __restrict__
     raw_output[c] = sum;
     silu_output[c] = sum / (1.0f + expf(-sum));
 #pragma unroll
-    for (int tap = 0; tap < 3; ++tap) history[c * 3 + tap] = values[tap + 1];
+    for (int tap = 0; tap < 3; ++tap) gdn_st(history, c * 3 + tap, values[tap + 1]);
 }
 
 __global__ void l2_norm(float* input, float epsilon, float scale_after) {
@@ -114,9 +116,9 @@ __global__ void out_norm(const float* __restrict__ input, const float* __restric
 }
 
 struct Span { const void* pointer; size_t bytes; };
-void valid(Span span) {
+void valid(Span span, size_t align = sizeof(float)) {
     const auto address = reinterpret_cast<uintptr_t>(span.pointer);
-    if (!span.pointer || address % sizeof(float) || span.bytes > UINTPTR_MAX - address)
+    if (!span.pointer || address % align || span.bytes > UINTPTR_MAX - address)
         throw std::invalid_argument("native GDN preprocessing requires aligned nonnull valid spans");
 }
 void disjoint(Span a, Span b) {
@@ -139,22 +141,28 @@ void check_launch() {
 }
 }
 
-void native_gdn_conv_silu(float* history, const float* input, const float* weights,
+void native_gdn_conv_silu(void* history, const float* input, const float* weights,
                           float* raw_output, float* silu_output, int64_t channels,
                           int64_t d_conv, void* stream) {
     count_and_stream(channels, stream);
     if (d_conv != 4) throw std::invalid_argument("native GDN convolution requires four taps");
     const size_t bytes = size_t(channels) * sizeof(float);
-    const Span writable[] = {{history, 3 * bytes}, {raw_output, bytes}, {silu_output, bytes}};
+    const size_t hist_bytes = size_t(channels) * gdn_state_elem();
+    const Span writable[] = {{history, 3 * hist_bytes}, {raw_output, bytes}, {silu_output, bytes}};
     const Span inputs[] = {{input, bytes}, {weights, 4 * bytes}};
-    for (auto span : writable) valid(span);
+    valid(writable[0], gdn_state_elem());
+    for (size_t i = 1; i < 3; ++i) valid(writable[i]);
     for (auto span : inputs) valid(span);
     for (int i = 0; i < 3; ++i) {
         for (int j = 0; j < i; ++j) disjoint(writable[i], writable[j]);
         for (auto span : inputs) disjoint(writable[i], span);
     }
-    conv_silu<<<unsigned((channels + 255) / 256), 256, 0, static_cast<cudaStream_t>(stream)>>>(
-        history, input, weights, raw_output, silu_output, int(channels));
+    auto run = [&](auto tag) {
+        using ST = decltype(tag);
+        conv_silu<ST><<<unsigned((channels + 255) / 256), 256, 0, static_cast<cudaStream_t>(stream)>>>(
+            (ST*) history, input, weights, raw_output, silu_output, int(channels));
+    };
+    if (gdn_state16_enabled()) run(__half{}); else run(float{});
     check_launch();
 }
 void native_gdn_l2_norm(float* input, int64_t rows, int64_t cols, float epsilon, void* stream) {

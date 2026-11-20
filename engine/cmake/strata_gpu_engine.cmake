@@ -65,6 +65,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/kernels/cuda/shared_expert.cu
                           src/kernels/cuda/gr.cu
                           src/kernels/cuda/gdn.cu
+                          src/kernels/cuda/gdn_state16.cu
                           src/kernels/cuda/qsa.cu
                           src/kernels/cuda/elementwise.cu
                           src/kernels/cuda/bf16_gemv.cu
@@ -454,6 +455,10 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_link_libraries(expert_cache_slot_guard_test PRIVATE strata_engine)
     add_test(NAME expert_cache_slot_guard_test COMMAND expert_cache_slot_guard_test)
     set_tests_properties(expert_cache_slot_guard_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+    add_executable(gdn_state16_parity src/core/gdn_state16_parity.cpp)
+    target_link_libraries(gdn_state16_parity PRIVATE strata_engine)
+    add_test(NAME gdn_state16_parity COMMAND gdn_state16_parity)
+    set_tests_properties(gdn_state16_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
   endif()
   if(STRATA_BUILD_CONVERSATION_TESTS)
     add_executable(conversation_snapshot_test src/core/conversation_snapshot_test.cpp)

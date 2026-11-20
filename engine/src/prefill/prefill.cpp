@@ -1899,6 +1899,25 @@ constexpr size_t GEMM_WS = 32u << 20;               // cuBLAS workspace
 // of the largest holds them all.  That is ~260 KB of the ~680 KB a prompt token cost - which is what lets a chunk
 // grow (every expert is streamed once per chunk, so a bigger chunk streams fewer bytes per token).  The sizes are
 // counted with the same `take` sequence `init` uses; a mismatch makes `init` fail with "do not fit", never overlap.
+// fp16 GDN state: the prefill recurrence variants keep their fp32 state math untouched; the row is expanded
+// into this scratch before the chunk's GDN section and compressed back after (one layer at a time, serial).
+static float* pf_gdn_state32_scratch(uint64_t floats) {
+    static float* buf[64] = {};
+    static uint64_t cap[64] = {};
+    int dev = 0;
+    cudaGetDevice(&dev);
+    if (dev < 0 || dev >= 64) dev = 0;
+    if (cap[dev] < floats) {
+        if (buf[dev]) cudaFree(buf[dev]);
+        if (cudaMalloc(&buf[dev], (size_t) floats * 4) != cudaSuccess) {
+            std::fprintf(stderr, "strata: fp16 GDN prefill scratch alloc failed\n");
+            std::exit(1);
+        }
+        cap[dev] = floats;
+    }
+    return buf[dev];
+}
+
 uint64_t gdn_set_bytes(size_t T) {
     Alloc a; a.count_only = true; bool ok = true;
     a.take<float>(T * C, ok); a.take<float>(T * ZV, ok); a.take<float>(T * 2 * HV, ok); a.take<float>(T * HV, ok);
@@ -5190,7 +5209,12 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                           *wsa = need(v, "ssm_a", err);
                     if (!wqkv || !wg || !wo || !wa || !wb || !wc || !wnm || !wdt || !wsa) return false;
                     pt.mark(kPfGdn, cs);
-                    float* state = ss.gdn_state + (size_t) (gdn_index - ss.gdn_ord0) * gdn_floats;
+                    void* state_row = core::gdn_row(ss, gdn_index, g);
+                    float* state;
+                    if (strata::kernels::gdn_state16_enabled()) {
+                        state = pf_gdn_state32_scratch(gdn_floats);
+                        strata::kernels::gdn_state_expand(state_row, state, gdn_floats, cs);
+                    } else state = (float*) state_row;
                     float* conv = state + (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size;
                     if (!native_proj(m.gemm, wqkv, m.mixed_h, m.qkv, T, v.name("attn_qkv.weight"), err)) return false;
                     // KVA: the gate projection feeds only the output normalization, which a state-only layer skips
@@ -5221,6 +5245,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     else
                         gdn_recurrence(state, m.hbuf, m.gate, m.beta, m.z, (const float*) wnm->data, EPS, m.y, m.y_h, T, m.cs,
                                        ld_y);
+                    if (strata::kernels::gdn_state16_enabled())
+                        strata::kernels::gdn_state_compress(state, state_row, gdn_floats, cs);
                     pt.mark(kPfGdnOut, cs);
                     if (!kva_state_only)   // KVA: the out projection feeds only the residual write and the MoE half
                         if (!native_proj(m.gemm, wo, m.y_h, m.bo, T, v.name("ssm_out.weight"), err, 0, ld_y)) return false;
@@ -7935,9 +7961,15 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
     ss.ple_prev[1] = prev[1];
     if (std::getenv("STRATA_DBG_NAN") != nullptr) {   // debug: the state the prompt leaves for the token path
         cudaStreamSynchronize(m.cs);
-        auto bad = [&](const float* d, int64_t n) {
+        auto bad = [&](const void* d, int64_t n, bool half = false) {
             std::vector<float> h((size_t) n);
-            cudaMemcpy(h.data(), d, (size_t) n * 4, cudaMemcpyDeviceToHost);
+            if (half) {
+                std::vector<uint16_t> t((size_t) n);
+                cudaMemcpy(t.data(), d, (size_t) n * 2, cudaMemcpyDeviceToHost);
+                for (int64_t i = 0; i < n; ++i) h[(size_t) i] = strata::kernels::gdn_h2f(t[(size_t) i]);
+            } else {
+                cudaMemcpy(h.data(), d, (size_t) n * 4, cudaMemcpyDeviceToHost);
+            }
             int64_t c = 0;
             double mx = 0;
             for (float v : h) { c += !std::isfinite(v); if (std::isfinite(v)) mx = std::max(mx, (double) std::fabs(v)); }
@@ -7948,7 +7980,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         bad(m.R + last * D, D);
         if (ss.ple.ready()) { std::fprintf(stderr, "; PLE history"); bad(ss.ple.hist, (int64_t) strata::kernels::NG_HIST * strata::kernels::NG_HC_DIM); }
         std::fprintf(stderr, "; GDN state 0");
-        bad(ss.gdn_state, 64 * 1024);
+        bad(ss.gdn_state, 64 * 1024, strata::kernels::gdn_state16_enabled());
         std::fprintf(stderr, "\n");
     }
     if (cudaStreamSynchronize(m.cs) != cudaSuccess) {
@@ -8074,11 +8106,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
     }
     if (std::getenv("STRATA_STATE_HASH_GDN") != nullptr) {   // debug: the GDN states as the prompt path leaves them
         cudaStreamSynchronize(m.cs);
-        std::vector<uint8_t> b((size_t) gdn_floats * 4);
+        std::vector<uint8_t> b((size_t) gdn_floats * strata::kernels::gdn_state_elem());
         std::string line;
         char h[8];
         for (int64_t i = 0; i < ss.gdn_alloc; ++i) {
-            cudaMemcpy(b.data(), ss.gdn_state + (size_t) i * gdn_floats, b.size(), cudaMemcpyDeviceToHost);
+            cudaMemcpy(b.data(), (const uint8_t*) ss.gdn_state + (size_t) i * gdn_floats * strata::kernels::gdn_state_elem(), b.size(), cudaMemcpyDeviceToHost);
             uint64_t x = 1469598103934665603ull;
             for (uint8_t c : b) x = (x ^ c) * 1099511628211ull;
             std::snprintf(h, sizeof(h), "%04llx ", (unsigned long long) (x & 0xffff));
@@ -9352,7 +9384,12 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                                               *wsa = need(v, "ssm_a", err);
                         if (!wqkv || !wg || !wo || !wa || !wb || !wc || !wnm || !wdt || !wsa) return false;
                         pt.mark(kPfGdn, cs);
-                        float* state = ssp->gdn_state + (size_t) (gdn_index - ssp->gdn_ord0) * gdn_floats;
+                        void* state_row = core::gdn_row(*ssp, gdn_index, g);
+                        float* state;
+                        if (strata::kernels::gdn_state16_enabled()) {
+                            state = pf_gdn_state32_scratch(gdn_floats);
+                            strata::kernels::gdn_state_expand(state_row, state, gdn_floats, cs);
+                        } else state = (float*) state_row;
                         float* conv = state + (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size;
                         if (!native_proj(m.gemm, wqkv, m.mixed_h, m.qkv, T, v.name("attn_qkv.weight"), err)) return false;
                         if (!native_proj(m.gemm, wg, m.mixed_h, m.z, T, v.name("attn_gate.weight"), err)) return false;
@@ -9369,6 +9406,8 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                         pt.mark(kPfGdnRec, cs);
                         if (!fused_gdn)
                             gdn_recurrence(state, m.hbuf, m.gate, m.beta, m.z, (const float*) wnm->data, EPS, m.y, m.y_h, T, cs);
+                        if (strata::kernels::gdn_state16_enabled())
+                            strata::kernels::gdn_state_compress(state, state_row, gdn_floats, cs);
                         pt.mark(kPfGdnOut, cs);
                         if (!native_proj(m.gemm, wo, m.y_h, m.bo, T, v.name("ssm_out.weight"), err)) return false;
                         ++gdn_index;

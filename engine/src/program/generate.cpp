@@ -96,6 +96,7 @@
 #include "strata/kernels/shared_expert.hpp"
 #include "strata/kernels/native_moe.hpp"
 #include "strata/kernels/native_gdn.hpp"
+#include "strata/kernels/gdn_state16.hpp"
 #include "strata/kernels/native_router.hpp"
 #include "strata/kernels/native_qsa.hpp"
 #include "strata/kernels/native_qsa_indexer.hpp"
@@ -787,6 +788,7 @@ struct Options {
     bool native_ple_key = false;       // unchanged Q2_0 key and CUDA Q8_1 activations
     bool native_moe_combine = false;   // pinned fused CUDA weighted reduction
     bool native_gdn = false;          // pinned CUDA recurrence and preprocessing
+    bool gdn_state_fp16 = false;      // fp16 GDN state storage, fp32 math (HyperQwen port)
     bool native_flash_attn_short = false; // diagnostic pinned attention, context <=256
     bool native_qsa_indexer = false;  // pinned F16 key cache and F32 pooling
     bool native_qsa = false;          // pinned F32 QSA norms and gate
@@ -4041,6 +4043,7 @@ int main(int argc, char** argv) {
         else if (a == "--native-ple-key") o.native_ple_key = true;
         else if (a == "--native-moe-combine") o.native_moe_combine = true;
         else if (a == "--native-gdn") o.native_gdn = true;
+        else if (a == "--gdn-state-fp16") o.gdn_state_fp16 = true;
         else if (a == "--native-flash-attn-short") o.native_flash_attn_short = true;
         else if (a == "--native-qsa-indexer") o.native_qsa_indexer = true;
         else if (a == "--native-qsa") o.native_qsa = true;
@@ -6256,6 +6259,12 @@ int main(int argc, char** argv) {
     strata::kernels::shared_expert_set_native_bf16(o.native_bf16_extra);
     strata::kernels::native_moe_combine_set_enabled(o.native_moe_combine);
     strata::kernels::native_gdn_set_enabled(o.native_gdn);
+    {
+        bool s16 = o.gdn_state_fp16;
+        if (const char* e = std::getenv("STRATA_GDN_STATE_FP16")) s16 = std::atoi(e) != 0;
+        strata::kernels::gdn_state16_set_enabled(s16);
+        if (s16) std::printf("strata: GDN recurrent state: fp16 storage (fp32 math)\n");
+    }
     strata::kernels::native_router_set_enabled(o.native_router);
     strata::kernels::native_qsa_set_enabled(o.native_qsa);
     strata::kernels::native_qsa_indexer_set_enabled(o.native_qsa_indexer);
@@ -23618,9 +23627,10 @@ int main(int argc, char** argv) {
                     return h;
                 };
                 const ConvStateSizes z = conv_state_sizes(g, ss);
-                uint64_t h_gdn = hash_dev(ss.gdn_state, z.gdn, 1469598103934665603ull);
+                const size_t gdn_bytes = z.gdn * strata::kernels::gdn_state_elem() / 4;
+                uint64_t h_gdn = hash_dev(ss.gdn_state, gdn_bytes, 1469598103934665603ull);
                 if (std::getenv("STRATA_STATE_HASH_GDN") != nullptr && ss.gdn_alloc > 0) {   // per GDN layer: which one differs first
-                    const size_t per = z.gdn / (size_t) ss.gdn_alloc;
+                    const size_t per = gdn_bytes / (size_t) ss.gdn_alloc;
                     std::string s;
                     char b[8];
                     for (int64_t i = 0; i < ss.gdn_alloc; ++i) {

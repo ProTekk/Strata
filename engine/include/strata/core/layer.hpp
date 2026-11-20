@@ -83,9 +83,9 @@ struct GdnBuffers {
     uint8_t* y_q8k = nullptr;      ///< value_dim, block_q8_K
     uint8_t* y_q8_0 = nullptr;     ///< value_dim, block_q8_0
 
-    // the recurrent state, which outlives the call
-    float* state = nullptr;        ///< S * h_v * S
-    float* conv_state = nullptr;   ///< conv_channels * (d_conv-1)
+    // the recurrent state, which outlives the call (fp16 storage when gdn_state16 is on; void* = either)
+    void* state = nullptr;         ///< S * h_v * S values
+    void* conv_state = nullptr;    ///< conv_channels * (d_conv-1) values
 };
 
 /// Bytes needed for `b`, 16-byte aligned between regions.
