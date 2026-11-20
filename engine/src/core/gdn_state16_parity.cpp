@@ -84,6 +84,8 @@ int main() {
         return 77;
     }
     CK(cudaSetDevice(0));
+    cudaStream_t nst = nullptr;
+    CK(cudaStreamCreate(&nst));   // native_gdn_step requires a nonnull ordered stream
     Dev d;
     d.alloc();
     std::mt19937 rng(12345);
@@ -94,7 +96,7 @@ int main() {
     std::vector<float> init(REC);
     for (auto& x : init) x = n01(rng) * 0.01f;
     CK(cudaMemcpy(d.st32, init.data(), REC * 4, cudaMemcpyHostToDevice));
-    gdn_state_compress(init.data(), d.st16, REC, nullptr);
+    gdn_state_compress(d.st32, d.st16, REC, nullptr);
     std::vector<float> cinit(C * 3, 0.0f);
     CK(cudaMemcpy(d.conv32, cinit.data(), C * 3 * 4, cudaMemcpyHostToDevice));
     CK(cudaMemcpy(d.conv16, cinit.data(), C * 3 * 2, cudaMemcpyHostToDevice));   // zeros: same bits either width
@@ -161,13 +163,14 @@ int main() {
 
     // native step parity (fresh identical state)
     CK(cudaMemcpy(d.st32, init.data(), REC * 4, cudaMemcpyHostToDevice));
-    gdn_state_compress(init.data(), d.st16, REC, nullptr);
+    gdn_state_compress(d.st32, d.st16, REC, nullptr);
     for (int t = 0; t < 50; ++t) {
-        native_gdn_step(d.st32, d.q, d.k, d.v, d.gate, d.beta, d.o, shapes, nullptr);
+        native_gdn_step(d.st32, d.q, d.k, d.v, d.gate, d.beta, d.o, shapes, nst);
         gdn_state16_set_enabled(true);
-        native_gdn_step(d.st16, d.q, d.k, d.v, d.gate, d.beta, d.o, shapes, nullptr);
+        native_gdn_step(d.st16, d.q, d.k, d.v, d.gate, d.beta, d.o, shapes, nst);
         gdn_state16_set_enabled(false);
     }
+    CK(cudaStreamSynchronize(nst));
     gdn_state_expand(d.st16, d.st16x, REC, nullptr);
     worst_native = rel_err(down(d.st32, REC), down(d.st16x, REC));
     std::printf("gdn_state16_parity: native 50 steps rel_err %.3e\n", worst_native);
@@ -175,7 +178,7 @@ int main() {
 
     // verify commit parity: 4-row window, n_keep = 4, from identical state
     CK(cudaMemcpy(d.st32, init.data(), REC * 4, cudaMemcpyHostToDevice));
-    gdn_state_compress(init.data(), d.st16, REC, nullptr);
+    gdn_state_compress(d.st32, d.st16, REC, nullptr);
     std::vector<float> hb(4 * C), vg(4 * HV), vb(4 * HV);
     for (auto& a : hb) a = n01(rng);
     for (auto& a : vg) a = -0.02f - 0.4f * u01(rng);
