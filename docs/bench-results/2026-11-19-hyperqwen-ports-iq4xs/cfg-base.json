@@ -1,5 +1,5 @@
 {
- "exe": "/home/jacob/strata-clean-rebase/build/strata",
+ "exe": "/home/jacob/strata-clean-rebase/build-tests/strata",
  "args": [
   "--pack",
   "/home/jacob/Strata-data/packs/ud-iq4_xs-abliterated",

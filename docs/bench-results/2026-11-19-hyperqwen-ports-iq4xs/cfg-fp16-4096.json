@@ -1,5 +1,5 @@
 {
- "exe": "/home/jacob/strata-clean-rebase/build/strata",
+ "exe": "/home/jacob/strata-clean-rebase/build-tests/strata",
  "args": [
   "--pack",
   "/home/jacob/Strata-data/packs/ud-iq4_xs-abliterated",
@@ -16,7 +16,7 @@
   "--spec",
   "6",
   "--mtp",
-  "/home/jacob/Strata-data/mtp/rt",
+  "/home/jacob/Strata-data/mtp/rt-hq995",
   "--max-context",
   "262144",
   "--kv",
