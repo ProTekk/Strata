@@ -199,8 +199,10 @@ ALLOWED = {
     "strata::prefill::mmq::{anonymous}::iq4_w4a8_kernel": {"sm_86": (40, 0)},
     # float x[GRW_PER] (GRW_PER = 10): the thread's rows for the norm (no spill)
     "strata::prefill::{anonymous}::gr_write_cvec_norm_rs_kernel": {"sm_86": (40, 0)},
-    # float v[GRW_PER] (GRW_PER = 10): the thread's rows for the norm (no spill)
-    "strata::prefill::{anonymous}::gr_write_norm_rs_kernel": {"sm_86": (40, 0)},
+    # float v[GRW_PER] (GRW_PER = 10): the thread's rows for the norm. 0.2.17 measured STACK 40 (REG 37);
+    # 0.2.19's sm_86 wave (a2ca43e53, prefill/kernels.cu) grew it to STACK 96 (REG 40) on the house 3090,
+    # CUDA 13.5 (cuobjdump) — upstream's own entry still says 40. Re-measure on the next toolchain bump.
+    "strata::prefill::{anonymous}::gr_write_norm_rs_kernel": {"sm_86": (96, 0)},
     # 32-byte stack frame on sm_86 and sm_120, no spill; per-thread array not located in the source
     "strata::prefill::{anonymous}::rope_kernel": {"sm_120": (32, 0), "sm_86": (32, 0)},
     # float v[REG] (REG = 16): the lane's logits for the top-k selection (no spill)
