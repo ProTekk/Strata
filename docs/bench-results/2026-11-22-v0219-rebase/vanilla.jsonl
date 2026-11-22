@@ -1,0 +1,6 @@
+{"arm": "v0217", "case": "tg@4096", "boot_s": 68.0, "prompt_n": 3973, "tg": 69.2, "pp": 1512.3, "draft_n": 36, "draft_n_accepted": 22}
+{"arm": "v0217", "case": "tg@46080", "boot_s": 68.0, "prompt_n": 44041, "tg": 83.8, "pp": 2716.9, "draft_n": 30, "draft_n_accepted": 20}
+{"arm": "v0219", "case": "tg@4096", "boot_s": 56.0, "prompt_n": 3973, "tg": 73.6, "pp": 1604.0, "draft_n": 25, "draft_n_accepted": 18}
+{"arm": "v0219", "case": "tg@46080", "boot_s": 56.0, "prompt_n": 44041, "tg": 78.3, "pp": 2721.6, "draft_n": 28, "draft_n_accepted": 17}
+{"arm": "v0219-qlo", "case": "tg@4096", "boot_s": 56.0, "prompt_n": 3973, "tg": 66.2, "pp": 1602.7, "draft_n": 37, "draft_n_accepted": 19}
+{"arm": "v0219-qlo", "case": "tg@46080", "boot_s": 56.0, "prompt_n": 44041, "tg": 83.0, "pp": 2721.4, "draft_n": 27, "draft_n_accepted": 19}
