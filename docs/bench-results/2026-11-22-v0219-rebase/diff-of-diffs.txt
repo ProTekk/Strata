@@ -1,0 +1,58 @@
+92474a92475
+> +#include "strata/kernels/gdn_state16.hpp"
+92479a92481,92490
+> -                const bool use_mk = g_megakernel() && mk_counters_ != nullptr && lb_ == 0 && le_ == g.n_layers &&
+> +                // 0.2.19's GDN megakernel reads the recurrent state and conv history as fp32 (MkGdnArgs float*);
+> +                // the fp16 GDN state port stores them as half. The two are mutually exclusive until the megakernel
+> +                // grows fp16 reads — with --gdn-state-fp16 the regular path (fp32 math on half storage) runs instead.
+> +                const bool use_mk = g_megakernel() && !strata::kernels::gdn_state16_enabled() &&
+> +                                    mk_counters_ != nullptr && lb_ == 0 && le_ == g.n_layers &&
+> -                    mka.qkv = qkv; mka.z = z_; mka.hist = conv; mka.w_conv = (const float*) wc->data; mka.h = hb;
+> +                    mka.qkv = qkv; mka.z = z_; mka.hist = (float*) conv; mka.w_conv = (const float*) wc->data; mka.h = hb;
+> -                    mka.state = state; mka.gamma = (const float*) wnm->data; mka.y = y_; mka.yq = xq_; mka.bo = bo_;
+> +                    mka.state = (float*) state; mka.gamma = (const float*) wnm->data; mka.y = y_; mka.yq = xq_; mka.bo = bo_;
+92548,92557c92559,92565
+< -            if (lane == 0 && c < ncols) sg.y[(size_t) c * sg.n_out + row0 + sub * R + r] = v;
+< +            // Re-derive the store indices from the launch geometry instead of keeping the prologue's
+< +            // sub / row0 live across the whole loop: ptxas spills those cold values to the stack
+< +            // (STACK 16 in the spill guard). S2R + a few integer ops + the constant-space segment
+< +            // pick, epilogue-only; the arithmetic and the stored values are unchanged.
+< +            const int wi_e = blockIdx.x * WARPS + (threadIdx.x >> 5);
+< +            const int row_ge = (wi_e / SUBS) * 8;
+< +            const Df2Seg sge = df2_pick(segs, row_ge);
+< +            if (lane == 0 && c < ncols)
+< +                sge.y[(size_t) c * sge.n_out + (row_ge - sge.row0) + (wi_e % SUBS) * R + r] = v;
+---
+> -    df2_reduce_store_cols<R>(acc, lane, ncols, sg, row0 + sub * R);
+> +    // Re-derive the store geometry from the launch (epilogue-only) so ptxas does not keep the
+> +    // prologue's sub / row0 live across the main loop (STACK 16 in the small-block instantiations).
+> +    const int wi_e = blockIdx.x * WARPS + (threadIdx.x >> 5);
+> +    const int row_ge = (wi_e / SUBS) * 8;
+> +    const Df2Seg sge = df2_pick(segs, row_ge);
+> +    df2_reduce_store_cols<R>(acc, lane, ncols, sge, (row_ge - sge.row0) + (wi_e % SUBS) * R);
+92568,92577c92576,92582
+< -            if (lane == 0 && c < ncols) sg.y[(size_t) c * sg.n_out + row0 + sub * R + r] = v;
+< +            // Re-derive the store indices from the launch geometry instead of keeping the prologue's
+< +            // sub / row0 live across the whole loop: ptxas spills those cold values to the stack
+< +            // (STACK 16 in the spill guard). S2R + a few integer ops + the constant-space segment
+< +            // pick, epilogue-only; the arithmetic and the stored values are unchanged.
+< +            const int wi_e = blockIdx.x * WARPS + (threadIdx.x >> 5);
+< +            const int row_ge = (wi_e / SUBS) * 8;
+< +            const Df2Seg sge = df2_pick(segs, row_ge);
+< +            if (lane == 0 && c < ncols)
+< +                sge.y[(size_t) c * sge.n_out + (row_ge - sge.row0) + (wi_e % SUBS) * R + r] = v;
+---
+> -    df2_reduce_store_cols<R>(acc, lane, ncols, sg, row0 + sub * R);
+> +    // Re-derive the store geometry from the launch (epilogue-only) so ptxas does not keep the
+> +    // prologue's sub / row0 live across the main loop (STACK 16 in the small-block instantiations).
+> +    const int wi_e = blockIdx.x * WARPS + (threadIdx.x >> 5);
+> +    const int row_ge = (wi_e / SUBS) * 8;
+> +    const Df2Seg sge = df2_pick(segs, row_ge);
+> +    df2_reduce_store_cols<R>(acc, lane, ncols, sge, (row_ge - sge.row0) + (wi_e % SUBS) * R);
+95679a95685,95690
+> -    # float v[GRW_PER] (GRW_PER = 10): the thread's rows for the norm (no spill)
+> -    "strata::prefill::{anonymous}::gr_write_norm_rs_kernel": {"sm_86": (40, 0)},
+> +    # float v[GRW_PER] (GRW_PER = 10): the thread's rows for the norm. 0.2.17 measured STACK 40 (REG 37);
+> +    # 0.2.19's sm_86 wave (a2ca43e53, prefill/kernels.cu) grew it to STACK 96 (REG 40) on the house 3090,
+> +    # CUDA 13.5 (cuobjdump) — upstream's own entry still says 40. Re-measure on the next toolchain bump.
+> +    "strata::prefill::{anonymous}::gr_write_norm_rs_kernel": {"sm_86": (96, 0)},

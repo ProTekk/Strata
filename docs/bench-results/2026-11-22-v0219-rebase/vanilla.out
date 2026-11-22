@@ -1,0 +1,28 @@
+{"arm": "v0217", "case": "tg@4096", "boot_s": 68.0, "prompt_n": 3973, "tg": 69.2, "pp": 1512.3, "draft_n": 36, "draft_n_accepted": 22}
+{"arm": "v0217", "case": "tg@46080", "boot_s": 68.0, "prompt_n": 44041, "tg": 83.8, "pp": 2716.9, "draft_n": 30, "draft_n_accepted": 20}
+BOOT: [strata] 2026-11-22 13:28:32 engine started: /home/jacob/strata-0217-vanilla/build/strata --serve --pack /home/jacob/Strata-data/packs/ud-iq4_xs-abliterated --native /home/jacob/UD-IQ4_XS-abliterated/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00
+BOOT: strata: sm_86 (Ampere): 7 exact speed switches on by default (STRATA_SM86_PERF=0 turns them off; a switch you set is kept): ADAPT_LAG CPU_IQ_ALL_EXACT1 SIDE_MIXER GR_UP75 GU_SWIGLU QSA_ROWS B6_MMVQ_ROWS
+BOOT: strata generate: expert cache auto: 17.46 GiB free, 896 MiB reserved (+61 MiB for the draft head, +256 MiB for what is allocated after the cache) -> 6095 slots
+BOOT: strata generate: expert cache 7135 slots, 16.27 GiB of VRAM; policy is
+BOOT: strata serve: decode expert cache hit rate: 62.4% (2395 hits / 3840 lookups)
+BOOT: strata serve: decode expert cache hit rate: 73.1% (20695 hits / 28320 lookups)
+BOOT: strata serve: decode expert cache hit rate: 87.1% (22582 hits / 25920 lookups)
+{"arm": "v0219", "case": "tg@4096", "boot_s": 56.0, "prompt_n": 3973, "tg": 73.6, "pp": 1604.0, "draft_n": 25, "draft_n_accepted": 18}
+{"arm": "v0219", "case": "tg@46080", "boot_s": 56.0, "prompt_n": 44041, "tg": 78.3, "pp": 2721.6, "draft_n": 28, "draft_n_accepted": 17}
+BOOT: [strata] 2026-11-22 13:30:17 engine started: /home/jacob/strata-0219-vanilla/build/strata --serve --pack /home/jacob/Strata-data/packs/ud-iq4_xs-abliterated --native /home/jacob/UD-IQ4_XS-abliterated/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00
+BOOT: strata: sm_86 (Ampere): 13 exact speed switches on by default (STRATA_SM86_PERF=0 turns them off; a switch you set is kept): ADAPT_LAG CPU_IQ_ALL_EXACT1 SIDE_MIXER GR_UP75 GU_SWIGLU QSA_ROWS B6_MMVQ_ROWS DEQUANT_SIDE QFUSE LFUSE PLE_COMPACT
+BOOT: strata generate: expert cache auto: 17.46 GiB free, 896 MiB reserved (+61 MiB for the draft head, +256 MiB for what is allocated after the cache) -> 6094 slots
+BOOT: strata generate: expert cache 7134 slots, 16.27 GiB of VRAM; policy is
+BOOT: strata serve: decode expert cache hit rate: 63.1% (2728 hits / 4320 lookups)
+BOOT: strata serve: decode expert cache hit rate: 73.7% (16267 hits / 22080 lookups)
+BOOT: strata serve: decode expert cache hit rate: 85.6% (23001 hits / 26880 lookups)
+{"arm": "v0219-qlo", "case": "tg@4096", "boot_s": 56.0, "prompt_n": 3973, "tg": 66.2, "pp": 1602.7, "draft_n": 37, "draft_n_accepted": 19}
+{"arm": "v0219-qlo", "case": "tg@46080", "boot_s": 56.0, "prompt_n": 44041, "tg": 83.0, "pp": 2721.4, "draft_n": 27, "draft_n_accepted": 19}
+BOOT: [strata] 2026-11-22 13:31:48 engine started: /home/jacob/strata-0219-vanilla/build/strata --serve --pack /home/jacob/Strata-data/packs/ud-iq4_xs-abliterated --native /home/jacob/UD-IQ4_XS-abliterated/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00
+BOOT: strata: sm_86 (Ampere): 11 exact speed switches on by default (STRATA_SM86_PERF=0 turns them off; a switch you set is kept): ADAPT_LAG CPU_IQ_ALL_EXACT1 SIDE_MIXER GR_UP75 GU_SWIGLU QSA_ROWS B6_MMVQ_ROWS DEQUANT_SIDE PLE_COMPACT PLE_COPY_ST
+BOOT: strata generate: expert cache auto: 17.46 GiB free, 896 MiB reserved (+61 MiB for the draft head, +256 MiB for what is allocated after the cache) -> 6094 slots
+BOOT: strata generate: expert cache 7134 slots, 16.27 GiB of VRAM; policy is
+BOOT: strata serve: decode expert cache hit rate: 63.1% (2728 hits / 4320 lookups)
+BOOT: strata serve: decode expert cache hit rate: 72.9% (22055 hits / 30240 lookups)
+BOOT: strata serve: decode expert cache hit rate: 85.7% (21803 hits / 25440 lookups)
+VANILLA AB COMPLETE
