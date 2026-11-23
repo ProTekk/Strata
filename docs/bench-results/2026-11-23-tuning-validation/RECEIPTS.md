@@ -31,3 +31,11 @@ The candidate lost on both. The adaptive-tier gain on short generic decode did N
 
 ## Kept
 scratch/tune-0219: bench.py, run_traces.py, run_calibrate.py, build_hermes_prompt.py, final_ab.py, corpus.json, traces/, hermes-profile.bin, calibrate-report.json, bench.jsonl. House config + terminal/data/expert-profile.bin unchanged.
+
+## 512K context extension test (config-512k.json, needles-512k.json)
+Jacob asked to try the 512K option. Config = house knobs + `--max-context 524288 --rope-scaling yarn --rope-scale 2`, NICE=0. House serve stopped for the test, restored after.
+- Boot confirms YaRN engaged: `rope scaling yarn, factor 2 (freq_scale 0.5, base 1e7, mscale 1.069315)`, max_context 524288 vs trained 262144. KV arena **3.09 GiB** pinned RAM (2x the 1.55 GiB at 256K).
+- **Cost: ~200 fewer expert slots** (6970 vs 7170) — the larger rope/page tables for 524288 positions eat ~440 MiB VRAM. Deep expert hit drops to ~75.7%, KV streaming hit 82-85% at depth. Prefill ~2300 tok/s (a 420K-token prompt reads in ~178 s).
+- **Needle recall 6/6 FOUND** across 262K/393K/512K at depths 50/90% (deepest prompt 420,195 tokens, needle at ~378K position — far past trained). Exact code-word answers.
+- Caveat: needle is an easy task (docs note the UNSCALED model also finds needles at 413K), so 6/6 proves retrieval works but not that quality matches trained context. YaRN's measured NLL improvement (-0.18 nats at 293K vs none/linear) is the stronger quality evidence; past 262K remains experimental extrapolation.
+- Verdict: 512K works on this rig for long-context retrieval; RAM is no obstacle (3.09 GiB KV), the cost is ~200 expert slots + slower deep decode. Config kept ready; not adopted as house default (most Hermes sessions sit well under 256K).
