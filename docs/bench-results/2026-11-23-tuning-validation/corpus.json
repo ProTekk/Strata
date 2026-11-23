@@ -1,0 +1,98 @@
+[
+ {
+  "p": "looks like this is relevant to bring in and covers what you tried to implement, no? https://github.com/spiritbuun/buun-llama-cpp/commit/fd56dfcddfd29ba780c41379c344814f94699f94",
+  "d": "hermes-session"
+ },
+ {
+  "p": "just validate what you ned to and then recommend the startup command",
+  "d": "hermes-session"
+ },
+ {
+  "p": "can we make this a skill? i have a feeling ill be needing you to do this again",
+  "d": "hermes-session"
+ },
+ {
+  "p": "need you to make a ~/Strata config for ~/models/mtp/Huihui-Qwen3.8-Flash-Next-abliterated-v2-IQ3_S/. you created one for the huihui iq3_xxs model previously",
+  "d": "hermes-session"
+ },
+ {
+  "p": "no, i wanted a clean slate so i cloned llama.cpp to a new dir. ~/llama-new. it has the latest commits and is compiled. re-evaluate it and see what pr's need to be pulled into it",
+  "d": "hermes-session"
+ },
+ {
+  "p": "check for updates in the prs or upstream commits",
+  "d": "hermes-session"
+ },
+ {
+  "p": "how do i clear/start a new chat with the ~/Strata webu ui?",
+  "d": "hermes-session"
+ },
+ {
+  "p": "ill test manually, just give me the commands",
+  "d": "hermes-session"
+ },
+ {
+  "p": "check the available pr's for any commits that are relevant",
+  "d": "hermes-session"
+ },
+ {
+  "p": "give me the llama-server equivalent command and explain each param",
+  "d": "hermes-session"
+ },
+ {
+  "p": "see what you can find people using for startup commands/flags with 3090/4090 class gpu and 64gb ram. the numbers out there arent matching mine and severely ctx limited comoared to those claiming 100k+ ctx on 24gb vram 64gb system ram. also not seeing any increase in system ram usage. ive seen maybe 3-4gb total system ram used",
+  "d": "hermes-session"
+ },
+ {
+  "p": "i just updated hermes, it said something about installing a cua driver or similar, i wasnt paying attention, any idea what that is/is about?",
+  "d": "hermes-session"
+ },
+ {
+  "p": "just give me the commands you would run, ill run it manually",
+  "d": "hermes-session"
+ },
+ {
+  "p": "debug the error log at ~/buun-merged/log.log. the same startup command and params work on ~/buun-fresh/ but not on ~/buun-merged/. ~/buun-merged/ has just been updated so review git commits as well for context/reference",
+  "d": "hermes-session"
+ },
+ {
+  "p": "i was more talking about pp, the ram is much slower than vram. also, im not sure there's any benefit to running -ot_exps because it hasnt affected pp or token gen speeds from what i can see",
+  "d": "hermes-session"
+ },
+ {
+  "p": "suggest a full start up param/command for the 125b model with the ngram shard offloaded to test and with a reasonable amount of experts offloaded to cpu, i think i have seen people do 36 or so to cpu on 3090/4090 class cards but suggest something appropriate all around for my hardware",
+  "d": "hermes-session"
+ },
+ {
+  "p": "there's been some significan upstream changes in ~/buun-vbr/. what custom commits do we have in that dir and also do any of the upstream changes cover any of the custom commits?",
+  "d": "hermes-session"
+ },
+ {
+  "p": "ok i have now swapped your llama-server/model to the 125b/flash model. look at and understand the startup command/flags i used. dont run or kill any processes",
+  "d": "hermes-session"
+ },
+ {
+  "p": "Write a Python function that merges two sorted lists into one sorted list, with a docstring and two tests.",
+  "d": "code"
+ },
+ {
+  "p": "Explain in two paragraphs how a refrigerator moves heat from inside to outside.",
+  "d": "science"
+ },
+ {
+  "p": "A train leaves at 9:15 traveling 60 mph; another leaves at 10:00 at 75 mph same route. When does the second catch the first? Show the reasoning.",
+  "d": "maths"
+ },
+ {
+  "p": "Write a short professional email declining a meeting while proposing two alternative times.",
+  "d": "writing"
+ },
+ {
+  "p": "Compare TCP and UDP: when would you choose each, and what does each guarantee?",
+  "d": "technical"
+ },
+ {
+  "p": "Plan a step-by-step approach to debug a web service that returns intermittent 502 errors under load.",
+  "d": "reasoning"
+ }
+]
