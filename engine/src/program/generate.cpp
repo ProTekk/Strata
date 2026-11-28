@@ -18726,6 +18726,18 @@ int main(int argc, char** argv) {
             stop_req.store(false);   // a STOP that arrived between requests is stale
             g_prompt_stop_req.store(false);   // the prompt read's cancel flag resets with it (#962/#3675)
             err.clear();
+            // FORGET (serve: the temporary chat's eraser, POST /slots/0?action=forget): parked conversations go
+            // without parking, the SSD tier's files with them, and the retained K/V too - after this line no
+            // forgotten conversation is left on disk and the next request reads its prompt fresh.  What the card
+            // holds (the live conversation, if any) stays in RAM and VRAM: none of it is on disk.  Answers
+            // FORGOT <parked> <files>; a cache or tier that is off simply counts zero.
+            if (line == "FORGET") {
+                const size_t parked = conversations.clear();
+                const size_t files = spill.clear();
+                std::printf("FORGOT %zu %zu\n", parked, files);
+                std::fflush(stdout);
+                continue;
+            }
             // Disk sessions: SAVE <path> | RESTORE <path>, between requests (the path runs to the end of the line,
             // UTF-8).  The file holds what a parked conversation holds (conversation_file.hpp).  Answers: SAVED /
             // RESTORED <tokens> <bytes> <ms>; SERR <invalid|storage|memory|io> <published 0|1> <reason> for a refusal
