@@ -3256,6 +3256,44 @@ class StrataEngine:
                 continue
             raise out_of_step(line)
 
+    def forget(self) -> dict:
+        """`FORGET` between requests (the temporary chat's eraser): the engine drops every parked conversation, its
+        SSD-tier files and the retained K/V.  -> {"parked": n, "files": m}.  The waiting rules are `_session_file`'s:
+        silence means engine_silence_s, INFO/WARN/SWAIT lines may interleave, and any other answer means the two
+        sides lost step - the engine is ended, and the next request starts it again."""
+        with self._exclusive_control():
+            try:
+                self.proc.stdin.write("FORGET\n")
+                self.proc.stdin.flush()
+            except OSError:
+                raise EngineDied(f"the engine stopped unexpectedly (exit code {self.exit_code()})") from None
+            silence = float(self.silence_s or 0)
+            heard = time.monotonic()
+
+            def out_of_step(line: str) -> EngineDied:
+                self.ended = True                               # not alive from now: the next request restarts it
+                try:
+                    self.proc.kill()
+                    self.proc.wait(timeout=20)
+                except (OSError, AttributeError, subprocess.TimeoutExpired):
+                    pass
+                return EngineDied(f"the engine answered a FORGET with {line.strip()[:200]!r}; the server ended the engine")
+
+            while True:
+                try:
+                    line = self.lines.get(timeout=silence - (time.monotonic() - heard) if silence > 0 else None)
+                except queue.Empty:
+                    raise self._silent(f"the engine said nothing for {silence:.0f} s during a FORGET") from None
+                if line is None:
+                    raise EngineDied(f"the engine stopped unexpectedly (exit code {self.exit_code()})")
+                f = line.split()
+                if len(f) == 3 and f[0] == "FORGOT" and f[1].isdigit() and f[2].isdigit():
+                    return {"parked": int(f[1]), "files": int(f[2])}
+                if f and f[0] in ("INFO", "WARN", "SWAIT"):     # engine log lines may interleave; they are not answers
+                    heard = time.monotonic()
+                    continue
+                raise out_of_step(line)
+
     def close(self):
         """End the engine process: STOP + QUIT first (the engine frees its memory itself - unpinning tens of GB can take
         a while; ENGINE_QUIT_WAIT_S), then terminate (ENGINE_TERM_WAIT_S), then kill (ENGINE_KILL_WAIT_S).  Raises
@@ -4888,6 +4926,40 @@ class Service:
                                     "type": "invalid_request_error" if code < 500 else "server_error"}}
         if self.model_arch == "hy4-flash":
             return error(501, "hy4-flash does not support session files")
+        if action == "forget":
+            # FORGET (the temporary chat's eraser): parked conversations and their SSD files go.  It saves nothing,
+            # so it needs no slot_save_path; parallel requests share the engine's control lines, so as with
+            # save/restore the two are not combined.
+            if getattr(self.engine, "batch", 0):
+                return error(501, 'forget is not available with parallel requests ("parallel" / --batch)')
+            if not hasattr(self.engine, "forget"):
+                return error(501, "this engine cannot forget: it needs the FORGET command, which came with the temporary chat")
+            self.last_request_at = time.time()                  # the idle unload counts this as activity
+            with self.status_lock:
+                self.status["queued"] += 1
+            waiting = True
+            try:
+                with self.fifo:
+                    with self.status_lock:
+                        self.status["queued"] -= 1
+                    waiting = False
+                    if not self.loaded():
+                        return error(503, "the model is not loaded")
+                    try:
+                        with self.status_lock:
+                            self.status.update(busy=True, phase="forgetting conversations", started=time.time())
+                        r = self.engine.forget()
+                    except ValueError as e:                     # the request itself (an invalid command)
+                        return error(400, str(e))
+                    finally:
+                        with self.status_lock:
+                            self.status["busy"] = False
+                        self.last_request_at = time.time()
+            finally:
+                if waiting:                                     # never reached the FIFO (an exception while waiting)
+                    with self.status_lock:
+                        self.status["queued"] -= 1
+            return 200, {"status": "forgot", "parked": int(r["parked"]), "files": int(r["files"])}
         if not self.slot_save_path or not hasattr(self.engine, "session_file"):
             return error(501, "slot save/restore is disabled (start the server with --slot-save-path DIR)")
         if getattr(self.engine, "batch", 0):
