@@ -227,9 +227,15 @@
   "sidebar.delete": "Delete this chat",
   "sidebar.deleteShort": "Delete",
   "sidebar.expand": "Open the chat list",
+  "sidebar.ephemeral": "Temporary",
+  "sidebar.ephemeralTip": "Temporary chat: kept on this screen only; when a temporary chat ends, the engine forgets its conversations too",
   "sidebar.foot": {
     "one": "{n} chat · kept in this browser",
     "other": "{n} chats · kept in this browser"
+  },
+  "sidebar.footEphemeral": {
+    "one": "{n} chat · this visit only",
+    "other": "{n} chats · this visit only"
   },
   "sidebar.import": "Bring back a saved chat",
   "sidebar.importFailed": "Nothing to bring back",

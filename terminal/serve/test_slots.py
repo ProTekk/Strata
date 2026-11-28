@@ -255,6 +255,28 @@ class Slots(unittest.TestCase):
         self.assertEqual(b["n_written"], 56834)
         self.assertFalse(self.engine.ended)
 
+    # --- action=forget (the temporary chat's eraser)
+    def test_forget_drops_parked_conversations_and_their_files(self):
+        self.engine.script = ["INFO strata serve: conversation cache: dropped 2 parked\n", "FORGOT 2 3\n"]
+        s, b = self.post("/slots/0?action=forget", {})
+        self.assertEqual(s, 200, b)
+        self.assertEqual(b, {"status": "forgot", "parked": 2, "files": 3})
+        self.assertEqual(self.engine.proc.sent[-1], "FORGET\n")     # one line, no path
+        self.assertFalse(self.engine.ended)
+
+    def test_forget_needs_no_slot_save_path(self):
+        self.svc.slot_save_path = None                              # it saves nothing: the gate that stops save/restore does not apply
+        self.engine.script = ["FORGOT 0 0\n"]
+        s, b = self.post("/slots/0?action=forget", {})
+        self.assertEqual(s, 200, b)
+        self.assertEqual(b["files"], 0)
+
+    def test_an_answer_no_engine_gives_ends_the_exchange(self):
+        self.engine.script = ["SAVED 1 1 1\n"]                      # an engine without FORGET answers something else
+        s, b = self.post("/slots/0?action=forget", {})
+        self.assertEqual(s, 500, b)                                 # EngineDied: the next request starts the engine again
+        self.assertTrue(self.engine.ended)
+
     def test_a_blocking_step_gets_its_announced_allowance(self):
         """B: SWAIT gives one non-streaming step (a flush, the device transfer) its own bounded wait."""
         self.engine.silence_s = 0.3

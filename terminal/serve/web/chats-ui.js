@@ -34,15 +34,28 @@ const chatStore = StrataChatStore.createChatStore({
   },
 });
 
+// Temporary chat: kept on the screen only, and the engine forgets its conversations when one of them ends. The flag is
+// read when app.js has loaded (store lives there); the sidebar wires the checkbox in initChats.
+let ephemeral = false;
+const chatPut = (c) => { if (!ephemeral) chatStore.put(c); };   // a temporary chat never reaches the browser store
+function serverForget() {
+  if (!ephemeral) return;
+  try {
+    fetch("slots/0?action=forget", { method: "POST", keepalive: true, body: "{}",
+                                    headers: { "Content-Type": "application/json" } }).catch(() => {});
+  } catch (e) { /* the server is not there to forget anymore */ }
+}
+
 // the open chat's messages are the page's `messages`; with the list on they are also the chat's, the same array
 function setMessages(next) {
   messages = next;
   if (chat) chat.messages = next;
 }
 function saveChat() {
+  if (ephemeral) { if (listOn) renderSidebar(); return; }   // temporary: kept on the screen and nowhere else
   if (!listOn) { store.set("chat", H.cleanMessages(messages)); return; }   // off: one chat, as before
   chat.time = Date.now();
-  chatStore.put(H.cleanChat(chat));
+  chatPut(H.cleanChat(chat));
   renderSidebar();
 }
 function stillWriting() { toast("warn", tr("busy.stillWriting", "Still writing"), tr("busy.stopFirst", "Stop the answer first.")); }
@@ -59,7 +72,7 @@ async function openChats(fromScreen) {
     if (old.length) {
       const c = {...H.newChat(), messages: old, time: old[old.length - 1].time || Date.now()};
       chats = [c];
-      chatStore.put(H.cleanChat(c));                    // the migrated chat is a record like the others
+      chatPut(H.cleanChat(c));                          // the migrated chat is a record like the others
     }
   }
   chat = chats.find((c) => c.id === store.get("chatId", "")) || chats[0] || H.newChat();
@@ -113,14 +126,16 @@ function renderSidebar() {
       box.appendChild(chatItem(c));
     }
   }
-  $("sidebar-foot").textContent = tr("sidebar.foot", {one: "{n} chat · kept in this browser", other: "{n} chats · kept in this browser"}, {n: chats.length});
+  $("sidebar-foot").textContent = ephemeral
+    ? tr("sidebar.footEphemeral", {one: "{n} chat · this visit only", other: "{n} chats · this visit only"}, {n: chats.length})
+    : tr("sidebar.foot", {one: "{n} chat · kept in this browser", other: "{n} chats · kept in this browser"}, {n: chats.length});
 }
 
 function showChat(c) {
   clearUndo();
   chat = c; chatId = c.id; messages = c.messages;
   store.set("chatId", chatId);
-  chatStore.put(H.cleanChat(chat));       // renderChat renders the list, so the write here does not render it again
+  chatPut(H.cleanChat(chat));             // renderChat renders the list, so the write here does not render it again
   renderChat();
 }
 function openChat(id) {
@@ -137,6 +152,7 @@ function startChat() {
   releasePending();
   closePanel();
   const prev = chatId, c = H.newChat();
+  if (ephemeral && messages.length) serverForget();   // the temporary chat you are leaving: the engine forgets it
   chats.push(c);
   showChat(c);
   $("input").focus();
@@ -163,6 +179,7 @@ function deleteChat(c) {
   if (i < 0) return;                                // the list only ever passes a chat it holds
   chats.splice(i, 1);
   chatStore.remove(c.id);                           // the record; the Undo puts it back
+  if (ephemeral) serverForget();                          // temporary: its engine memory goes with it
   if (wasOpen) {
     releasePending();
     closePanel();
@@ -173,7 +190,7 @@ function deleteChat(c) {
   toast("info", tr("chat.deleted", "Chat deleted"), H.chatTitle(c, untitled()), 6000, {label: tr("undo", "Undo"), run: () => {
     if (chats.includes(c)) return;                  // already put back
     chats.splice(Math.min(i, chats.length), 0, c);  // the display is sorted by time, so only the index matters
-    if (wasOpen) showChat(c); else { chatStore.put(H.cleanChat(c)); renderSidebar(); }
+    if (wasOpen) showChat(c); else { chatPut(H.cleanChat(c)); renderSidebar(); }
   }});
 }
 // rename: the row turns into a field; Enter or a click outside keeps the name, Escape gives it up
@@ -188,7 +205,7 @@ function renameChat(row, c) {
   const finish = (keep) => {
     if (done) return;
     done = true;
-    if (keep) { c.title = input.value.trim(); chatStore.put(H.cleanChat(c)); }
+    if (keep) { c.title = input.value.trim(); chatPut(H.cleanChat(c)); }
     renderSidebar();
   };
   const imeKey = StrataIme.watch(input);              // Enter and Escape inside an IME conversion are the IME's (#5071)
@@ -465,6 +482,19 @@ function initChats() {
     if (e.target.closest("[data-rename]")) { renameChat(row, c); return; }
     openChat(c.id);
   });
+  ephemeral = !!store.get("ephemeral", false);
+  const eb = $("sidebar-ephemeral");
+  eb.checked = ephemeral;
+  eb.title = tr("sidebar.ephemeralTip", "Temporary chat: kept on this screen only; when a temporary chat ends, the engine forgets its conversations too");
+  eb.onchange = () => {
+    ephemeral = eb.checked;
+    store.set("ephemeral", ephemeral);
+    if (ephemeral && !listOn) store.set("chat", []);   // the single chat of before stops living in this browser too
+    if (!ephemeral && chat) { chat.time = Date.now(); chatPut(H.cleanChat(chat)); }   // off again: the chat on screen is kept
+    renderSidebar();
+  };
+  // closing the page with a temporary chat open ends it: keepalive so the POST still goes out while unloading
+  window.addEventListener("pagehide", () => { if (ephemeral && messages.length) serverForget(); });
   // a narrow screen starts with the list closed so the chat has room
   setSidebar(store.get("sidebar", true) && !matchMedia("(max-width: 760px)").matches, false);
 }

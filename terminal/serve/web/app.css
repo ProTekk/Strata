@@ -313,6 +313,8 @@ a.st-header__brand:hover { color: var(--st-accent-text); text-decoration: none; 
 .chat-sidebar[data-open="false"] .sidebar-title, .chat-sidebar[data-open="false"] .sidebar-search,
 .chat-sidebar[data-open="false"] .sidebar-list, .chat-sidebar[data-open="false"] .sidebar-foot { display: none; }
 .sidebar-search { height: 36px; font-size: var(--st-fs-sm); }
+.sidebar-ephemeral { display: flex; align-items: center; gap: .45em; margin: .2rem .15rem .35rem; font-size: var(--st-fs-sm);
+                     opacity: .85; cursor: pointer; user-select: none; }
 .sidebar-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
 .sidebar-group { margin: 0; padding: var(--st-s-3) 8px var(--st-s-1); font-size: var(--st-fs-xs);
                  font-weight: var(--st-fw-bold); letter-spacing: .04em; text-transform: uppercase; color: var(--st-ink-muted); }
