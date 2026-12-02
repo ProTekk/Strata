@@ -1,0 +1,2 @@
+{"case": "tg@46080", "prompt_n": 44041, "tg": 67.2, "pp": 2749.0, "ttft_s": 16.082, "draft_n": 26, "draft_n_accepted": 20, "hit_rate": 79.4, "hits": 16775, "lookups": 21120, "reused": 0}
+{"case": "tg@4096", "prompt_n": 3973, "tg": 68.7, "pp": 1534.0, "ttft_s": 2.605, "draft_n": 43, "draft_n_accepted": 15, "hit_rate": 88.7, "hits": 30226, "lookups": 34080, "reused": 0}

@@ -1,0 +1,885 @@
+ 1:  69d1472aa !  1:  2c7c83119 kv_turbo: TurboQuant KV codec core (turbo8/4/3tcq/2tcq/1tcq)
+    @@ Commit message
+         (cherry picked from commit 8aa2ba88fd3768c6ffb5e678435338a0c3fdde31)
+         (cherry picked from commit e8799a2c6fc975ee27d012847ab44876e8edf81c)
+         (cherry picked from commit 8b448bdc714fc46ad3f18e37cb221f7e5fdaa9ea)
+    +    (cherry picked from commit 69d1472aa25b8c41e086a390af355290799e5bd5)
+     
+      ## engine/cmake/strata_gpu_engine.cmake ##
+     @@ engine/cmake/strata_gpu_engine.cmake: if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
+ 2:  5565682ed !  2:  d985a2e80 kv_turbo: engine wiring - --kv turbo*, storage seams, fused read path (KV_MODE 4), snapshots
+    @@ Commit message
+         (cherry picked from commit decdd37dafcb019e3bfbb2a3b890e2e2ed1f0d5c)
+         (cherry picked from commit 366ac7b46dbc444553a0f2924f67d65ff988a68f)
+         (cherry picked from commit 4370ab4decb5fc1a507301122a0fe2daf90d35e5)
+    +    (cherry picked from commit 5565682ed775c6d57b7fc9fa982bc195feb9f456)
+     
+      ## engine/cmake/strata_gpu_engine.cmake ##
+     @@ engine/cmake/strata_gpu_engine.cmake: if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
+    @@ engine/src/kernels/cuda/qsa_decode_attn.cu: __device__ __forceinline__ float loa
+      
+     -template <int KV_MODE, int NC_ = 2, bool DPP_ = false>
+     +template <int KV_MODE, int NC_ = 2, bool DPP_ = false, int TIER = 0>
+    - __global__ void __launch_bounds__(THREADS) attn_chunk_kernel_pre75(const float* __restrict__ q, QsaAttnPools p,
+    -                                                              const int32_t* __restrict__ ids,
+    -                                                              const int32_t* __restrict__ step, int n_kv_heads,
+    -@@ engine/src/kernels/cuda/qsa_decode_attn.cu: __global__ void __launch_bounds__(THREADS) attn_chunk_kernel_pre75(const float*
+    + __device__ __forceinline__ void attn_chunk_pre75_body(const float* __restrict__ q, const QsaAttnPools& p,
+    +                                                       const int32_t* __restrict__ ids,
+    +                                                       const int32_t* __restrict__ step, int n_kv_heads,
+    +@@ engine/src/kernels/cuda/qsa_decode_attn.cu: __device__ __forceinline__ void attn_chunk_pre75_body(const float* __restrict__
+              if (all_ok) {
+                  float kk[NC][8];
+      #pragma unroll
+    @@ engine/src/kernels/cuda/qsa_decode_attn.cu: __global__ void __launch_bounds__(TH
+                  float pp[NC][16];
+      #pragma unroll
+                  for (int h = 0; h < G; ++h) {
+    -@@ engine/src/kernels/cuda/qsa_decode_attn.cu: __global__ void __launch_bounds__(THREADS) attn_chunk_kernel_pre75(const float*
+    +@@ engine/src/kernels/cuda/qsa_decode_attn.cu: __device__ __forceinline__ void attn_chunk_pre75_body(const float* __restrict__
+                          continue;
+                      }
+                      float k8[8];
+    @@ engine/src/kernels/cuda/qsa_decode_attn.cu: __global__ void __launch_bounds__(TH
+                      float part[16];
+      #pragma unroll
+                      for (int h = 0; h < G; ++h) {
+    -@@ engine/src/kernels/cuda/qsa_decode_attn.cu: __global__ void __launch_bounds__(THREADS) attn_chunk_kernel_pre75(const float*
+    +@@ engine/src/kernels/cuda/qsa_decode_attn.cu: __device__ __forceinline__ void attn_chunk_pre75_body(const float* __restrict__
+          for (; c + 4 <= n_here; c += 4) {
+              const long long r0 = srow[c], r1 = srow[c + 1], r2 = srow[c + 2], r3 = srow[c + 3];
+              if ((r0 | r1 | r2 | r3) < 0) break;
+    @@ engine/src/kernels/cuda/qsa_decode_attn.cu: __global__ void __launch_bounds__(TH
+              fold(c, v0);
+              fold(c + 1, v1);
+              fold(c + 2, v2);
+    -@@ engine/src/kernels/cuda/qsa_decode_attn.cu: __global__ void __launch_bounds__(THREADS) attn_chunk_kernel_pre75(const float*
+    +@@ engine/src/kernels/cuda/qsa_decode_attn.cu: __device__ __forceinline__ void attn_chunk_pre75_body(const float* __restrict__
+          }
+          for (; c < n_here; ++c) {
+              if (srow[c] < 0) continue;   // masked above, weight 0
+    @@ engine/src/kernels/cuda/qsa_decode_attn.cu: __global__ void __launch_bounds__(TH
+          }
+      #pragma unroll
+          for (int h = 0; h < G; ++h) part_acc[((size_t) slot * G + h) * HD + t] = acc[h];
+    + }
+    + 
+    +-template <int KV_MODE, int NC_ = 2, bool DPP_ = false>
+    ++template <int KV_MODE, int NC_ = 2, bool DPP_ = false, int TIER = 0>
+    + __global__ void __launch_bounds__(THREADS) attn_chunk_kernel_pre75(const float* __restrict__ q, QsaAttnPools p,
+    +                                                                    const int32_t* __restrict__ ids,
+    +                                                                    const int32_t* __restrict__ step, int n_kv_heads,
+    +@@ engine/src/kernels/cuda/qsa_decode_attn.cu: __global__ void __launch_bounds__(THREADS) attn_chunk_kernel_pre75(const float*
+    +                                                                    float* __restrict__ part_m,
+    +                                                                    float* __restrict__ part_l, int n_chunks,
+    +                                                                    int cap = 0, long long scratch_stride = 0) {
+    +-    attn_chunk_pre75_body<KV_MODE, NC_, DPP_>(q, p, ids, step, n_kv_heads, page_size, scale, part_acc, part_m, part_l,
+    ++    attn_chunk_pre75_body<KV_MODE, NC_, DPP_, TIER>(q, p, ids, step, n_kv_heads, page_size, scale, part_acc, part_m, part_l,
+    +                                               n_chunks, cap, scratch_stride);
+    + }
+    + 
+     @@ engine/src/kernels/cuda/qsa_decode_attn.cu: bool lane_cell_attn() {
+          return on;
+      }
+    @@ engine/src/kernels/cuda/qsa_decode_attn.cu: bool qsa_decode_attn_slots(const flo
+          }
+     +    if (kv_mode == 4) return false;   // turbo: the slots kernel has no TIER - the caller falls back to per-query qsa_decode_attn_batch
+          const bool lane_cell = lane_cell_attn();
+    -     // only where qsa_decode_attn_batch runs attn_chunk_kernel; its other variants keep the per-query calls
+      #if defined(STRATA_ATTN_PRE75_BUILT)
+    +     bool use_pre75 = false;
+     @@ engine/src/kernels/cuda/qsa_decode_attn.cu: void qsa_decode_attn_batch_rows(const float* q, const QsaAttnPoolsRows& rows, co
+    -         std::fprintf(stderr, "qsa_decode_attn_batch_rows: unsupported geometry or missing buffers\n");
+    -         std::exit(1);
+    -     }
+    --    const int kv_mode = pools.k_q4 != nullptr ? 2 : (pools.k_q != nullptr && pools.v_q4 != nullptr ? 3
+    --                        : (pools.k_q != nullptr ? 1 : 0));
+    -+    const int kv_mode = attn_kv_mode(pools);
+    -     const int n_chunks = (int) ((cap + CHUNK - 1) / CHUNK);
+    -     const long long stride = (long long) qsa_decode_attn_scratch_floats(cap, s);
+    -     float* part_acc = scratch;
+    -@@ engine/src/kernels/cuda/qsa_decode_attn.cu: void qsa_decode_attn_batch_rows(const float* q, const QsaAttnPoolsRows& rows, co
+    - #if defined(STRATA_HIP_GFX906)
+    -     per_row = true;
+    +     use_pre75 = false;
+    + #endif
+      #endif
+     +    per_row = per_row || kv_mode == 4;   // turbo: the rows kernel has no TIER - each row takes qsa_decode_attn_batch's tier dispatch
+          if (per_row) {
+ 3:  645f0b903 !  3:  56f170086 kv_turbo: fused decode on the fast path; turbo run-length guard in kv_stream
+    @@ Commit message
+         (cherry picked from commit 9071397ad4c147f15f99c2ed45daeea745868e5a)
+         (cherry picked from commit 6f666e67d4f12efda78ad920b9aca1947d395c07)
+         (cherry picked from commit ad0b59c3b64e5f9c852fad34f98e41c4012cf487)
+    +    (cherry picked from commit 645f0b90356377bc3a17452d9b3fc968f5b42892)
+     
+      ## engine/src/core/layer.cpp ##
+     @@ engine/src/core/layer.cpp: int64_t max_blocks = (st.max_cells / s.idx_block) + 2;
+ 4:  cea6af776 !  4:  b4b47f42f kv_turbo: pin the FP tree against FMA contraction on both sides of the parity gate
+    @@ Commit message
+         (cherry picked from commit fcbddedae0b2fabbe20f99fecbcd68898bd274c7)
+         (cherry picked from commit 2342383cb9f05f23998e66749a4aeccd09bf0c0f)
+         (cherry picked from commit 734255c9e6bdf43980197a0eda80037ed71dd605)
+    +    (cherry picked from commit cea6af7766c937a81a24290c801188c0d2132e27)
+     
+      ## engine/cmake/strata_gpu_engine.cmake ##
+     @@ engine/cmake/strata_gpu_engine.cmake: if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
+ 5:  5aa22d23a !  5:  4d4330904 kv_turbo: tensor-core prompt attention (KV_MODE 5) for all five tiers
+    @@ Commit message
+         (cherry picked from commit d872e1ce7ac371dd8705160e0097a869623fd824)
+         (cherry picked from commit f9dcc3852f3f0e0019f90adc5b017567b391aa48)
+         (cherry picked from commit b93b10feb8b2d367264e2edf9f2494003e6fc351)
+    +    (cherry picked from commit 5aa22d23a0e1c1a189eed87af73d242a3a71dbb4)
+     
+      ## engine/src/kernels/cuda/qsa_prompt_attn.cu ##
+     @@
+ 6:  eced859ef !  6:  5d992c539 cmake: register qsa_prompt_attn_parity with ctest
+    @@ Commit message
+         (cherry picked from commit 66335412f334c380d6cd59a8bf1bf0138f80e203)
+         (cherry picked from commit e8077e83747f44d97a74b3f39a45f901043c0745)
+         (cherry picked from commit adad74beab6cce41f283da4edff8f75d53d0f244)
+    +    (cherry picked from commit eced859efc64127fbbd7cce4a9987e266622ca4b)
+     
+      ## engine/cmake/strata_gpu_engine.cmake ##
+     @@ engine/cmake/strata_gpu_engine.cmake: if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
+ 7:  750813c3f !  7:  934c28a9f kv_turbo: fix the mode-5 gather - L1 tables, group-granular decode, honest FP16 bar
+    @@ Commit message
+         (cherry picked from commit 261fe90bc895f754a0e7c1fdead2b26c26a312e5)
+         (cherry picked from commit 55c0b3f027dd903662eef733ce1a55e3580bec05)
+         (cherry picked from commit b6af42bb2df7503afa8c8d5799b2c4c7b939f8a5)
+    +    (cherry picked from commit 750813c3fe1be48351ae77517265b93f4cf4001e)
+     
+      ## engine/src/kernels/cuda/qsa_prompt_attn.cu ##
+     @@ engine/src/kernels/cuda/qsa_prompt_attn.cu: struct Smem {
+ 8:  7ae441ed6 !  8:  425c0590d bench: Phase 6 harness - KL panel and the server-side KV A/B driver
+    @@ Commit message
+         (cherry picked from commit 06a1c8c69f3c4bd27e28ccf224f82ad830b0a6ac)
+         (cherry picked from commit 21868130e7937694235dd9769b7ab1994eacd111)
+         (cherry picked from commit 2ae4c924a295f91b47092bd38b22a12dfecbfb9a)
+    +    (cherry picked from commit 7ae441ed6ac9b625b57b979659728798b9ce8dd7)
+     
+      ## bench/results/2026-10-09-turbo-kv/kl/chat.ids (new) ##
+     @@
+ 9:  13eabeff2 !  9:  d8c1ff8b8 bench: fix the ab_kv_turbo summary printer (KeyError on pp-only records)
+    @@ Commit message
+         (cherry picked from commit afd90bbc33676cee3a1baffc9d5ea78ebfb84a42)
+         (cherry picked from commit 682e6bd2c075e7ccac6ae5708edb090da2710090)
+         (cherry picked from commit 51af8ad720582f2b72e2bedf6b883d2ad460cd30)
+    +    (cherry picked from commit 13eabeff2f2008df08d20ac4ec6fed70ac2c737f)
+     
+      ## tools/ab_kv_turbo.py ##
+     @@ tools/ab_kv_turbo.py: def main():
+10:  5e3184da4 ! 10:  236c1c01c kl_panel: the native pack's teacher-forced path - STRATA_LOGPOS through the serial verify windows
+    @@ Commit message
+         (cherry picked from commit 9bbac1b0cf1497ad81345afa62daf64e879c3c85)
+         (cherry picked from commit a9b945213ea20bd135621bc4bbd2a93eebfc4c0d)
+         (cherry picked from commit a68e2ef9abf761341958564ec69643e62dd26471)
+    +    (cherry picked from commit 5e3184da42c9fbf15217470c9435358b2b405f7a)
+     
+      ## tools/kv_kl_panel.py ##
+     @@
+11:  f62ac0798 ! 11:  6d317421d bench: the TurboQuant KV port's first A/B and the quality gate's receipts
+    @@ Commit message
+         (cherry picked from commit 7a73ff579d991d3f2d817c0a3be4db9cd5b806f7)
+         (cherry picked from commit 4f4aa8e87e5e604746cbeab0c6e518b0700608c9)
+         (cherry picked from commit 59707447f430d931a37df414628017091b27ab96)
+    +    (cherry picked from commit f62ac0798bdfe457bd1ec348334cca7c20a3cb98)
+     
+      ## bench/results/2026-10-09-turbo-kv/README.md (new) ##
+     @@
+12:  de99adec5 ! 12:  97c1b262a bench: the static SASS profile of the mode-5 gather
+    @@ Commit message
+         (cherry picked from commit 8a8b14029ce5d2ec768f3e5c90e9a6e7e9c0f52b)
+         (cherry picked from commit d9fcf0f0de8115dbc2ede4eee46cf5fa96c27389)
+         (cherry picked from commit 50d7d8d6ec5506e9c9a39d127d7f0f1f7df64358)
+    +    (cherry picked from commit de99adec510890a148b2c8c03ab60c7157fa550f)
+     
+      ## bench/results/2026-10-09-turbo-kv/README.md ##
+     @@ bench/results/2026-10-09-turbo-kv/README.md: Profile the mode-5 kernel (occupancy vs gather-instruction cost) before optimizi
+13:  acb9887c5 ! 13:  0f096d403 bench: the ncu profile - mode 5 is latency-bound at 8.33% occupancy
+    @@ Commit message
+         (cherry picked from commit 8ae9bb8493903fac7e3c11eea8e60c5e658e5118)
+         (cherry picked from commit e37996797f195bbff81053a5de57fb711fe29a6f)
+         (cherry picked from commit 0b6dbeb498ddac41da5ce9b64adda9b562026a77)
+    +    (cherry picked from commit acb9887c5b55dc197c45c3e941881f47c88595d1)
+     
+      ## bench/results/2026-10-09-turbo-kv/README.md ##
+     @@ bench/results/2026-10-09-turbo-kv/README.md: occupancy half from the 53 KB FP16 rows. A norm-fold alone removes the multiply
+14:  36663cee3 ! 14:  49b4355dc bench: the CH=16 occupancy probe is negative - reverted
+    @@ Commit message
+         (cherry picked from commit 8ad86f54c9fecdf3ad87dc4256fc29207c43e5ab)
+         (cherry picked from commit b895815eacf811ddff982cdacf67a13c4d1edbb4)
+         (cherry picked from commit a2b131732e88444dd4b5098c3f49fc89c8e0b062)
+    +    (cherry picked from commit 36663cee3b238b33b46ad26b5ee72ea84c2e7abc)
+     
+      ## bench/results/2026-10-09-turbo-kv/README.md ##
+     @@ bench/results/2026-10-09-turbo-kv/README.md: small template change; halving the staged rows takes mode 5 to 34.9 KB = 2 block
+15:  cd86edddd ! 15:  3e0173062 kv_turbo: fold the block norm into ks/vs; pre-rounded half LUTs in the prompt gather
+    @@ Commit message
+         (cherry picked from commit 131ced58d564e76308c8749047cdfd5b7bf073b1)
+         (cherry picked from commit 41473a0486670e8fc8a4c974479e92f145425690)
+         (cherry picked from commit 9df526222e7608b235717705ae65a16d87924126)
+    +    (cherry picked from commit cd86eddddf58c3e27594d55f5cc21a30e09dd213)
+     
+      ## engine/src/kernels/cuda/qsa_prompt_attn.cu ##
+     @@ engine/src/kernels/cuda/qsa_prompt_attn.cu: struct Smem {
+16:  c0bf6dee6 ! 16:  763eff5b2 bench: record the norm-fold + LUT result and the byte-load bottleneck it leaves
+    @@ Commit message
+         (cherry picked from commit 17797505888218495ed9afb742737fa1a7ae6680)
+         (cherry picked from commit c446f97cd73a994dacc5a8aa6e6475eb4f900065)
+         (cherry picked from commit 238d820123c3e454563fdf78a27572732d10c709)
+    +    (cherry picked from commit c0bf6dee63a92c54d6547ef6ec72a53d8096085c)
+     
+      ## bench/results/2026-10-09-turbo-kv/README.md ##
+     @@ bench/results/2026-10-09-turbo-kv/README.md: CH=16-for-mode-5 PROBE: NEGATIVE (10/10, reverted). Per-mode chunk (Smem::CH_ =
+17:  9a14344cc ! 17:  3d97c9c89 bench: the post-8a50973 KL re-run is byte-identical by construction - the panel runs the verify path, not the prompt gather
+    @@ Commit message
+         (cherry picked from commit 3c9363dc106e601812c9a52a2f46d9721940b02b)
+         (cherry picked from commit f4e4a3c31517446836793c691b787d7774a7f4c8)
+         (cherry picked from commit 9dac7bd90cbea4851994b77ecc9bbbeba0adaf18)
+    +    (cherry picked from commit 9a14344cc9f0ac51327575c346299ef09d413748)
+     
+      ## bench/results/2026-10-09-turbo-kv/README.md ##
+     @@ bench/results/2026-10-09-turbo-kv/README.md: thread reads 64 consecutive bytes and the tier blocks sit at 66/130-byte strides
+18:  ac1076e68 ! 18:  002d9ccae bench: post-kernel end-to-end A/B - PP -11 to -14%, TG at parity, needle 3/3
+    @@ Commit message
+         (cherry picked from commit bc50f81daf86306ce7403ba55a2792abd18dfd62)
+         (cherry picked from commit 69f505eaa64912cbb9b830e13a4bce6841ca1d91)
+         (cherry picked from commit 40067c6d50867a0f54f534d01754938d49258056)
+    +    (cherry picked from commit ac1076e6868fb2d17128100b914b2d8412c5b94e)
+     
+      ## bench/results/2026-10-09-turbo-kv/README.md ##
+     @@ bench/results/2026-10-09-turbo-kv/README.md: table above stands as the turbo-format quality receipt (the KV encode path is un
+19:  223e2d2db ! 19:  ecec91fc3 bench: record the next-step backlog from the 10/10 session
+    @@ Commit message
+         (cherry picked from commit 2b57434917ef9cc1da19cdcc48cc15c623dec242)
+         (cherry picked from commit 5099043f495ca43799ca803863201713ca30c8be)
+         (cherry picked from commit 21a67b55cda1dd528e0d21e4ea487c19b6ecc714)
+    +    (cherry picked from commit 223e2d2dbf9d0f0b4a208ead0e9a957aed8f38e2)
+     
+      ## bench/results/2026-10-09-turbo-kv/README.md ##
+     @@ bench/results/2026-10-09-turbo-kv/README.md: Position: TG at parity, PP -11 to -14% (understood: the gather's byte-load instr
+20:  ca9abfb85 ! 20:  2d30145df bench: ab_kv_turbo --dir for a fresh results dir; resolve it absolute
+    @@ Commit message
+         (cherry picked from commit 4dd0ac88fafe9bc59e3763bacef3455d3dde826c)
+         (cherry picked from commit f8ced8f234538549ae3fc912fba6dd13cc4d54ff)
+         (cherry picked from commit ceec5f7d66225886c2b91d65b0b1afb3b82a5b69)
+    +    (cherry picked from commit ca9abfb8521c6239d42187157314321826dab34a)
+     
+      ## tools/ab_kv_turbo.py ##
+     @@ tools/ab_kv_turbo.py: def stream_ttft(port: int, payload: dict) -> tuple[dict, float | None]:
+21:  b064887e4 ! 21:  4677036c3 kv_turbo: wide word loads in the mode-5 prompt gather (backlog #3)
+    @@ Commit message
+         (cherry picked from commit 29a448eab3a21531659c0be33f75c4989f382f37)
+         (cherry picked from commit 2076fc507ddbecd880914ffe5c8454d303494f0a)
+         (cherry picked from commit ae1812568f86ce490bba782b9831f765d411eb5c)
+    +    (cherry picked from commit b064887e48403e995b312683b6532c40c0446198)
+     
+      ## engine/src/core/layer.cpp ##
+     @@ engine/src/core/layer.cpp: uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
+22:  3da6f57d9 ! 22:  47609a70b kv_turbo: 32-thread blocks for the vanilla append - 8x the working warps/SM
+    @@ Commit message
+         (cherry picked from commit 9be40b8e94b47269beea68003a8cee25f67191ff)
+         (cherry picked from commit 242c9bfa7bdd09f9db0fa9e049dda6380e0f84a6)
+         (cherry picked from commit b5b85fede0908703ecb0918f1d1ec0fdcac4a211)
+    +    (cherry picked from commit 3da6f57d92249cebeecf5943fb44937b0c3dbe52)
+     
+      ## engine/src/kernels/cuda/kv_turbo.cu ##
+     @@ engine/src/kernels/cuda/kv_turbo.cu: void launch_append(const float* kcur, const float* vcur, const int32_t* step, in
+23:  9dc77ac86 ! 23:  eb412e8a2 bench: the 10/16 session receipts - rebase baseline, decomposition, both fixes confirmed
+    @@ Commit message
+         (cherry picked from commit 6bbed128878b6eed783aa085e2a4ac830dcfde5a)
+         (cherry picked from commit 3121c167b809147b37eb1f890cdd0456c6d3b620)
+         (cherry picked from commit dae2e6093b728a010ee1aead16a13ce8c550a8e8)
+    +    (cherry picked from commit 9dc77ac869ab8561810e90d22ec1c1955501b83b)
+     
+      ## bench/results/2026-10-09-turbo-kv/README.md ##
+     @@ bench/results/2026-10-09-turbo-kv/README.md: it is now an optimization-for-diminishing-returns, not a blocker.
+24:  bb0bf94c8 ! 24:  b589f2199 kv_turbo: warp-cooperative vanilla encode - compute once, store to every dst
+    @@ Commit message
+         (cherry picked from commit 7c9d132405d12590814099b4e3a11ace8e06e75f)
+         (cherry picked from commit d2c1810832d57f24a2b13c4a1f52586fc9efce27)
+         (cherry picked from commit e3f7117dbca9095e89c885eaa72500d018cef6f1)
+    +    (cherry picked from commit bb0bf94c83df1dbb07eb58dc01e82f998147c2f1)
+     
+      ## engine/src/kernels/cuda/kv_turbo.cu ##
+     @@ engine/src/kernels/cuda/kv_turbo.cu: constexpr float kInvSqrt128 = 0.08838834764831845f;
+25:  c8026bd45 ! 25:  ab07fe8c1 bench: the cooperative-encode receipts - PP penalty -4.1..-4.8%, backlog items 4-6 updated
+    @@ Commit message
+         (cherry picked from commit d319b9bd6d02658dfd658cc85c1169fd76fd5477)
+         (cherry picked from commit 3bd3a4ff0126a781cdca18b20028591ef04fe283)
+         (cherry picked from commit 93c49620de81e1370c74a1b9765b06184f0d0224)
+    +    (cherry picked from commit c8026bd45b8e3789feb9a38298875f68d0a3d962)
+     
+      ## bench/results/2026-10-16-turbo-kv-merged/README.md ##
+     @@ bench/results/2026-10-16-turbo-kv-merged/README.md: vs 17/38, 19/24, 26/41 - single-round draft variance around the 2-round baseline
+26:  1881edc10 ! 26:  36960724c kv_turbo: decode tables to __device__ globals - divergent indices belong in L1
+    @@ Commit message
+         (cherry picked from commit 4f3caa0e8000e806fac8e8db25230dd3ae8f8200)
+         (cherry picked from commit bd03a605fd6e1d7046baec8432a6aeb894581b7c)
+         (cherry picked from commit 02d8a5a8bfb676c732243c9b74c2cab4375fc39c)
+    +    (cherry picked from commit 1881edc105cd9de9bf0562535366b801bac3ac12)
+     
+      ## engine/src/kernels/cuda/qsa_decode_attn.cu ##
+     @@ engine/src/kernels/cuda/qsa_decode_attn.cu: __device__ __forceinline__ void load8_q4(const QsaAttnPools& p, bool value, long
+27:  0b6be9fe5 ! 27:  a27e97eac bench: backlog 6 closed with receipts; 7 (rotation fusion) and 8 (gather LUT variants) filed
+    @@ Commit message
+         (cherry picked from commit fadc56901373ed7509da2a2524dec1ac1ee4add0)
+         (cherry picked from commit d5d8d8385a59129d546177d88f60011a6b1daab0)
+         (cherry picked from commit 5bdfb499af845cd639cfc2df82c2dde65e49640b)
+    +    (cherry picked from commit 0b6be9fe5cc49d5df9d1d22bfbee5f58c6430242)
+     
+      ## bench/results/2026-10-16-turbo-kv-merged/README.md ##
+     @@ bench/results/2026-10-16-turbo-kv-merged/README.md: mode-5 prompt gather (+647 ms GPU at 32K) - raw-block staging territory.
+28:  92e079f7a ! 28:  9a441985b bench: the gather LUT micro-variants are negative - smem copy and shfl table both reverted, recorded
+    @@ Commit message
+         (cherry picked from commit 615a1e2d257eb39fbed5ec4402a90fc352e34931)
+         (cherry picked from commit 38d4e9c965e48f20aad1b00f519e3196c31b1947)
+         (cherry picked from commit ed8cb316989097c7622b337fce64b54403afb2fe)
+    +    (cherry picked from commit 92e079f7a968972c3563f879742010485ef2c6f3)
+     
+      ## bench/results/2026-10-16-turbo-kv-merged/README.md ##
+     @@ bench/results/2026-10-16-turbo-kv-merged/README.md: mode-5 prompt gather (+647 ms GPU at 32K) - raw-block staging territory.
+29:  4f2de940e ! 29:  eac730af3 kv_turbo: raw-block staging for the turbo4 prompt gather (backlog #4) - mode 5 now beats q4_0
+    @@ Commit message
+         (cherry picked from commit f3b99be872ae2346d2e971f0902589a8189ad958)
+         (cherry picked from commit 976f6cbbafe4a85ca2e8f12e6b326bb64027659e)
+         (cherry picked from commit 374ac5003c46ffb1c03c1530fcfaf7e5d4022987)
+    +    (cherry picked from commit 4f2de940ed2df2d2a1847943e9f9e0087e190cde)
+     
+      ## engine/src/kernels/cuda/qsa_prompt_attn.cu ##
+     @@ engine/src/kernels/cuda/qsa_prompt_attn.cu: __device__ __forceinline__ uint32_t pack_h2(float lo_k, float hi_k) {   // eleme
+30:  3554fd063 ! 30:  93ad6d365 bench: the raw-staging A/B - turbo4 at q4_0 parity on PP, TTFT and TG
+    @@ Commit message
+         (cherry picked from commit a7bf81173530e7d444108e39c48f470a48ece695)
+         (cherry picked from commit 13dcf47e27e4acec3476c2961f3bfcbf29ecdbde)
+         (cherry picked from commit c6192dc3da9466547ede05719d7560e609decafa)
+    +    (cherry picked from commit 3554fd0636abf91257819c73da535ab244da2db0)
+     
+      ## bench/results/2026-10-16-turbo-kv-merged/README.md ##
+     @@ bench/results/2026-10-16-turbo-kv-merged/README.md: Session arc of turbo4's PP penalty vs q4_0: -13..-14% (at merge) -> -8.4..-9.4%
+31:  0e74d86d3 ! 31:  715874651 mtp: the drafter's KV goes turbo - the INT8 fallback is retired (Phase 2 closed)
+    @@ Commit message
+         (cherry picked from commit 4812ed0d18450697cb1693e2a023d2153bde8890)
+         (cherry picked from commit 878e5124b6bf05129891026e9ac551a60f465c65)
+         (cherry picked from commit 8dd00e0dde9ea1666ab08dd9f374ee33342669b4)
+    +    (cherry picked from commit 0e74d86d3e793da316941db91f568a1440010e66)
+     
+      ## engine/src/core/mtp.cpp ##
+     @@ engine/src/core/mtp.cpp: bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
+32:  af122aae1 ! 32:  9e3069115 bench: the drafter-turbo A/B - acceptance unchanged, PP +1.1..+1.2%, footprint win banked
+    @@ Commit message
+         (cherry picked from commit 9470131dc56927a3be4a16b1dcf48a70ff1bb206)
+         (cherry picked from commit 82341b131b9c579eab9189eaeb4019f75bd688b8)
+         (cherry picked from commit b52a1b235b5bf8773e19d3b2a8c9a69176fe2685)
+    +    (cherry picked from commit af122aae1980950ba0a128523576dbf2541cf38b)
+     
+      ## bench/results/2026-10-16-turbo-kv-merged/README.md ##
+     @@ bench/results/2026-10-16-turbo-kv-merged/README.md: the two reliable cases) at 4.125 bpv vs 4.5 - the KV footprint and streaming-tra
+33:  141057b4a ! 33:  4a61c0ee3 bench: the config probe - vram-reserve 896 adopted (warnings gone, zero speed cost), pool-workers overrides rejected on this rig
+    @@ Commit message
+         (cherry picked from commit 47abdb4f9975b57ed5a7b64bd20b8ec5918d590d)
+         (cherry picked from commit bdfe899e4b7871433675e3e76758acb92c8bec3e)
+         (cherry picked from commit 7c178bd94a5e19817bb10526176785c7ebb27826)
+    +    (cherry picked from commit 141057b4a15c82790a42f336001a156d804d9e63)
+     
+      ## bench/results/2026-10-16-turbo-kv-merged/README.md ##
+     @@ bench/results/2026-10-16-turbo-kv-merged/README.md: saving (+62 expert slots), PP/TTFT parity-or-better, TG parity within draft vari
+34:  b63d1c03a ! 34:  b701e292f layer: the elastic K/V pools carry the gather's overread tail - the exact-chunk-boundary fault is closed
+    @@ Commit message
+         (cherry picked from commit 4e2e3a6fd33522df5e020cbf481476ec2d03916b)
+         (cherry picked from commit ce8a47a855fa37c57b2982cd254f638e58fb0c01)
+         (cherry picked from commit d97593c8d9b57667d1399f84adf2adf7e0d01356)
+    +    (cherry picked from commit b63d1c03a9417e02d8f3ff18600d2069825d9070)
+     
+      ## engine/src/core/layer.cpp ##
+     @@ engine/src/core/layer.cpp: std::vector<std::unique_ptr<ElasticPool>> g_pools;
+35:  57c4dd481 ! 35:  73dd59128 bench: the evening decompositions - PP/TG kernel breakdowns, the JCAP probe, the elastic receipt, backlog 10-14
+    @@ Commit message
+         (cherry picked from commit 8c323a27b81f387d0709cc1fbb973c19278bb758)
+         (cherry picked from commit f8ddd67c849363d2f5b95997fed194b436117abe)
+         (cherry picked from commit 6dcebcfa53192ad9bc3bb8d5215e208a0d5ffee7)
+    +    (cherry picked from commit 57c4dd4818772e4840c87e7315370b5690cc34f1)
+     
+      ## bench/results/2026-10-16-turbo-kv-merged/README.md ##
+     @@ bench/results/2026-10-16-turbo-kv-merged/README.md: Open (needs root/GUI, handed to Jacob): the NVIDIA "CUDA Sysmem Fallback Policy"
+36:  28f58b63f ! 36:  e753ec05e bench: kv-grow adopted (+5.3% tg at house depth, 6-boot confirmed), fuse knobs neutral, warm spin re-diagnosis
+    @@ Commit message
+         (cherry picked from commit 7aeeb932552c7b8682b06482279d42d6dcf6312c)
+         (cherry picked from commit 4a76d931c48dae871dd79e1a4c6ba3ae48ffb44e)
+         (cherry picked from commit d212ec6d385e1db07253d945c34d96515c66b866)
+    +    (cherry picked from commit 28f58b63fa3610c9abae9f5d68ca2211d3b85146)
+     
+      ## bench/results/2026-10-16-turbo-kv-merged/README.md ##
+     @@ bench/results/2026-10-16-turbo-kv-merged/README.md: buun's +28% needed their sparse persistent kernels AND ~36 tokens/expert; neithe
+37:  7b4332939 ! 37:  ac8076caa bench: route-resident 0.25 adopted (+4.5% tg mean, +7.7% continuation, needle 6/6 gate) - probes and warm TG capture archived
+    @@ Commit message
+         (cherry picked from commit 73fb1481f6f4e01e534249772e6b080b16d475b7)
+         (cherry picked from commit e3af58ebc500209d3224b4b215d2d38d8f1bebfd)
+         (cherry picked from commit 2720a0eea1143cb239f7d5f9fc0159daafa7927b)
+    +    (cherry picked from commit 7b4332939e768b168f6ff506421cc70056cebf7d)
+     
+      ## bench/results/2026-10-16-turbo-kv-merged/README.md ##
+     @@ bench/results/2026-10-16-turbo-kv-merged/README.md: fusions do not move arithmetic). Verdict: NEUTRAL on this rig - under kv-grow th
+38:  b68d5a326 ! 38:  0a4eb34de kv_turbo: restore the TIER-LAST warning comment - it lived in the 10/16 merge commit's resolution, which the v0.1.45 rebase flattens away
+    @@ Commit message
+         (cherry picked from commit e9ff5fc581816baeddae31355ab05cb8027ea860)
+         (cherry picked from commit f3a715a93eb8eca574128201e583adcaae2fda98)
+         (cherry picked from commit 137874c7fd829e9ebc9e9f92e5cddb0795347270)
+    +    (cherry picked from commit b68d5a326692ec17ff06b795017da27431792c80)
+     
+      ## engine/src/kernels/cuda/qsa_decode_attn.cu ##
+     @@ engine/src/kernels/cuda/qsa_decode_attn.cu: __device__ __forceinline__ int reduce12_head_of_lane(int lane) {
+39:  9ee152660 ! 39:  9e821c286 bench: the v0.1.45 rebase receipts - NEWHASH bitwise identical, ctest 28/28, 3-round A/B on a fresh control (PP/TTFT parity, needle 18/18; the TG-at-depth acceptance shift flagged for backlog)
+    @@ Commit message
+         (cherry picked from commit 3be9e99b7fb112c44786a5bf266e813a82eea689)
+         (cherry picked from commit 33fe5a23650784d21f55dbb12709f7ad4b01b58a)
+         (cherry picked from commit 52149c4da785ecbd8100fffa2ed419018153e03d)
+    +    (cherry picked from commit 9ee15266070cd150519e5eca6271359b829a8004)
+     
+      ## bench/results/2026-10-17-turbo-kv-v0.1.45/README.md (new) ##
+     @@
+40:  cb308aff2 ! 40:  2655ceaba bench: the acceptance-shift hunt is closed - not the merge: old and new builds emit identical text and bitwise-identical warmup state (STRATA_STATE_HASH); the 46K state hashes differ on residency-coupled expert rounding (GPU cache vs CPU, tail-skip default), which moves min-p draft acceptance across DAYS on the SAME binary (old build: 22/24 on 10/16, 19/24 today); probe tool + runs archived
+    @@ Commit message
+         (cherry picked from commit ee37a24bbd85033b1b0047199a17f0dcddbadd5c)
+         (cherry picked from commit 3ead4b2ea9a7dc39dce275d7db052224cd92c236)
+         (cherry picked from commit 244c82d91a026b46b993f5beb596bf5c6e1aa669)
+    +    (cherry picked from commit cb308aff232837fa4f658e7f4d09d67934a7cf57)
+     
+      ## bench/results/2026-10-17-turbo-kv-v0.1.45/README.md ##
+     @@ bench/results/2026-10-17-turbo-kv-v0.1.45/README.md: That was the ONLY loss found by the audits below.
+41:  78d414b4f ! 41:  244424e41 bench: the v0.1.45 knob probes - ATTN_DAILY=1 adopted for the house serve (+3.5% tg@46K, 6 alternating boots, bit-exact: identical reply hashes and draft counters; 250K sanity clean at pp 2386/tg 88.0, drafts 25/28); RAM_ADAPT=4 rejected dead neutral (86.67 vs 86.67 - warm decode is launch-bound, not arrival-bound); knob_probe tool archived
+    @@ Commit message
+         (cherry picked from commit 355f143f476c0cac9da3cf3abacadc2bc39761b7)
+         (cherry picked from commit ecc2a6de4b11d918780c223374c36cc1c97a32f4)
+         (cherry picked from commit 379297fc7621d2c06bcaa12319ace82d09a274ff)
+    +    (cherry picked from commit 78d414b4fc0dfed6a73415dfa69511568ffea4ba)
+     
+      ## bench/results/2026-10-17-v045-knobs/README.md (new) ##
+     @@
+42:  ddc978bf9 ! 42:  76dcb25c1 mmproj-swap branch: vision on demand at 262k via --kv-resident, not --kv-grow
+    @@ Commit message
+         (cherry picked from commit f35868dc18f3e24b53f94ed14870c006b40445c9)
+         (cherry picked from commit 800527d16d9e225450c7f63bba2dd16353b0dc67)
+         (cherry picked from commit bc010ba7d3ada80928ca16a12490c0e73ae688d6)
+    +    (cherry picked from commit ddc978bf96bd9f5f430ea83a5331517a0e901d1a)
+     
+      ## docs/work/MMPROJ-SWAP-NOTES.md (new) ##
+     @@
+43:  41361bced ! 43:  a24d0ac40 merge/v0.2.10 toolchain gates: ALLOWED carries sm_86 entries for the DFlash2 gemm_rows/rope_table_inv spills and the port's kv_append_turbo (measured on the house 3090, CUDA 13.3); WIDE_PUBLIC lists iq512_reference_gu_rows / iq512x_rows, both reached only behind cpu_avx512_ok()
+    @@ Commit message
+         (cherry picked from commit eab1f1d5d72b930939f2e8098bcbab59db4cff10)
+         (cherry picked from commit 6dbe0f8db2d3ae8cd63338a03043181026b28260)
+         (cherry picked from commit c2e7cb8c7dca20a2a02850563015817008ffeb11)
+    +    (cherry picked from commit 41361bced12a92ef0e79e4190dce6f7257d1c1ca)
+     
+      ## tools/check_cuda_spills.py ##
+     @@ tools/check_cuda_spills.py: ALLOWED = {
+44:  d67d551a1 ! 44:  99de288d5 toolchain gates: ALLOWED carries an sm_86 entry for v0.2.12's pipelined IQ4 W4A8 MMQ kernel (STACK 8..40 across the TILE_K 96..128 instantiations, measured on the house 3090, CUDA 13.3)
+    @@ Commit message
+         (cherry picked from commit 60405343ae28a9488aa91837f3adfaabc0ccd059)
+         (cherry picked from commit b57275d0957099d58c8e770174a4ed69a09d8373)
+         (cherry picked from commit a3cd330066228c0168e33102822352407f54fb3c)
+    +    (cherry picked from commit d67d551a1369bffb8317064bba7f0141045f9c5b)
+     
+      ## tools/check_cuda_spills.py ##
+     @@ tools/check_cuda_spills.py: ALLOWED = {
+45:  0e55752f8 ! 45:  86442ae69 [Engine] kv turbo: drop the dead third-byte load in k=3 TCQ state reads
+    @@ Commit message
+         (cherry picked from commit ba52fbc0f85eb7217f33cfec6a3d03dc6dd898f8)
+         (cherry picked from commit cb5258e7b89c50d4eecc406d7919d3cd8dfb93b6)
+         (cherry picked from commit 6a1a2394e5ecada089931b5c39d56f491415aa04)
+    +    (cherry picked from commit 0e55752f8f170978842af7da11e1d67028e5dec9)
+     
+      ## engine/src/kernels/cuda/kv_turbo.cu ##
+     @@ engine/src/kernels/cuda/kv_turbo.cu: __device__ __forceinline__ int turbo_tcq_read_state(const uint8_t* qs, int t, in
+46:  f1aede034 ! 46:  79ab4a21c [Engine] kv turbo: TCQ encode codebooks and sign arrays out of __constant__
+    @@ Commit message
+         (cherry picked from commit b4afb5319a027e125b8a35ed54050fbbf3d32fbd)
+         (cherry picked from commit 05aac1043be614470b93dab919cb198d96afd7db)
+         (cherry picked from commit f7d10d79a1968946ebe59b493eae864a2ff373a5)
+    +    (cherry picked from commit f1aede034d8caa60a6703dc6248ce38baf39883c)
+     
+      ## engine/src/kernels/cuda/kv_turbo.cu ##
+     @@ engine/src/kernels/cuda/kv_turbo.cu: __constant__ float c_turbo2_tcq_cb_v[256] = {0};
+47:  a32ff14aa ! 47:  5df6f1e60 [Benchmark] 2026-11-11 tq-opt receipts: Tasks 0-3, 5, 7 on merge/v0.2.12
+    @@ Commit message
+         (cherry picked from commit 6783a94ae54da4cfaede573bbe9c6e640f12394f)
+         (cherry picked from commit c14a93f4815d3fef1648d8c7d47df25ec819dd1b)
+         (cherry picked from commit 413492906fde7f8800275fb3d7f0bac7753a963c)
+    +    (cherry picked from commit a32ff14aa0815b8528165eb77e417dc960b3f937)
+     
+      ## bench/results/2026-11-11-tq-opt/.gitignore (new) ##
+     @@
+48:  a6a29f7df ! 48:  32b8e56d4 [Engine] qsa decode: wide word loads in the vanilla turbo load8 readers
+    @@ Commit message
+         (cherry picked from commit 1cdb8895ac2a824bcce17f898bb12115394f5a6d)
+         (cherry picked from commit 576fc79b0e2bfa4f0b70180d91a373bac9be2b95)
+         (cherry picked from commit ae2223454125b5d26a19212b128bcd9c0469d091)
+    +    (cherry picked from commit a6a29f7df47a72eabbc49edce6fea16a16f9292a)
+     
+      ## engine/src/kernels/cuda/qsa_decode_attn.cu ##
+     @@ engine/src/kernels/cuda/qsa_decode_attn.cu: __device__ __forceinline__ void load8_turbo(const QsaAttnPools& p, bool value, l
+49:  630ed22de ! 49:  b1ab404e0 [Benchmark] tq-opt: Task 6 receipts (decode wide loads) + Jacob's priority decisions
+    @@ Commit message
+         (cherry picked from commit 4a892db00a2496b133766b9c6a80191af5b09d77)
+         (cherry picked from commit 1c93640a98311f9dd79cf9d16e98f3ac32fa7e1f)
+         (cherry picked from commit 733abfd25d3530b76e42680a696e297336125eb9)
+    +    (cherry picked from commit 630ed22de29c3c131949c62a1e478c4080995936)
+     
+      ## bench/results/2026-11-11-tq-opt/README.md ##
+     @@ bench/results/2026-11-11-tq-opt/README.md: GPU time (was 11.2%). The tier-sized-smem + thread-utilization surgery can win a
+50:  aad2efa23 ! 50:  3f1439968 [Engine] qsa prompt: fuse the turbo forward+inverse rotations (STRATA_TURBO_FUSE_ROT, opt-in)
+    @@ Commit message
+         (cherry picked from commit 1ece5c4fb457dc2bc3463bb48997477f6337a58b)
+         (cherry picked from commit e82ea0f225f8104fbdd33bd54c79666d185c0e7b)
+         (cherry picked from commit dc27af1256cf165647a20f0834aadd366a22c6bf)
+    +    (cherry picked from commit aad2efa23c17a411ddba5214e938267b6c549bea)
+     
+      ## engine/include/strata/kernels/qsa_prompt_attn.hpp ##
+     @@ engine/include/strata/kernels/qsa_prompt_attn.hpp: namespace strata::kernels {
+51:  2eaa646f7 ! 51:  75b2b30d6 [Benchmark] tq-opt: Task 8 PP rotation-fusion receipts (pieces 1+2)
+    @@ Commit message
+         (cherry picked from commit 7b854a61e3ae73506c31cb153ffedcadc1f9ee0b)
+         (cherry picked from commit 018da601ea0b8bd6e64423cdd8ef8fc729181ed1)
+         (cherry picked from commit c73e89ecca215eaeea89f3a0656c54c6e100cdab)
+    +    (cherry picked from commit 2eaa646f78b9ce18bcacee6d47a06cee7a3823ed)
+     
+      ## bench/results/2026-11-11-tq-opt/README.md ##
+     @@ bench/results/2026-11-11-tq-opt/README.md: GPU time (was 11.2%). The tier-sized-smem + thread-utilization surgery can win a
+52:  493020147 ! 52:  1562ef7ea [Engine] dflash2: clear the gemm4_rows small-block spills (STACK 16 -> 0)
+    @@ Commit message
+         (cherry picked from commit e53c4f882aa28eff3e7b4bc02920d8e107529bd3)
+         (cherry picked from commit 15d7230ef01013a4f21af884a55f2d37061f6957)
+         (cherry picked from commit e9acea35890f74d5cf0ef96789bce692ceffacee)
+    +    (cherry picked from commit 493020147d788b33fbb75cb01a7367185209757d)
+     
+      ## engine/src/kernels/cuda/dflash2.cu ##
+     @@ engine/src/kernels/cuda/dflash2.cu: __global__ void __launch_bounds__(WARPS * 32) gemm_rows_kernel(Df2Segs segs, con
+53:  ae559e030 ! 53:  529d6e0da [Engine] qsa decode: fuse the turbo inverse rotation into the merge epilogue (STRATA_TURBO_FUSE_ROT)
+    @@ Commit message
+         (cherry picked from commit 9ec2f234522d4fbdfa40e3ed4985437265103d94)
+         (cherry picked from commit c6711a52a8746c508923e13127b7f0450fc03414)
+         (cherry picked from commit a03c0a27ee20249b82a2df25eb97763881f19d65)
+    +    (cherry picked from commit ae559e030b8adcb1b525bd905c65523a656b9a56)
+     
+      ## engine/include/strata/kernels/qsa_decode_attn.hpp ##
+    -@@ engine/include/strata/kernels/qsa_decode_attn.hpp: struct QsaAttnPoolsRows {
+    +@@ engine/include/strata/kernels/qsa_decode_attn.hpp: static_assert(sizeof(QsaAttnPoolsRows) <= 2048, "sm_86 4KB kernel param limit");
+      uint64_t qsa_decode_attn_scratch_floats(int64_t cap, const QsaShapes& s);
+      
+      void qsa_decode_attn_step(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* step,
+    @@ engine/src/core/mtp.cpp: bool MtpDrafter::record_rest(int step_row, cudaStream_t
+     
+      ## engine/src/core/verify.cpp ##
+     @@ engine/src/core/verify.cpp: bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
+    +                     }
+                      }
+    -                 stamp(l, 10, grp);
+                      bool streamed = false;   // a streamed KV cache keeps the per-row resolve-then-attend order
+     +                // STRATA_TURBO_FUSE_ROT piece 3: only the grouped batch path below fuses the inverse rotation
+     +                const bool fuse_tg = st.kv_turbo && qsa_decode_attn_can_fuse_rot();
+     +                bool fused = false;
+    -                 if (batch_rec_ && g_qsa_slots)
+    +                 if (batch_rec_ && g_qsa_slots && !stream_opt_ok)
+                          for (int t = tb; t < te; ++t) streamed = streamed || slot_ss(t).qsa_states[qi].kv_mode == 1;
+                      // STRATA_BATCH_ATTN_ROWS=1: the window's rows in ONE launch per step - scores with each row's
+     @@ engine/src/core/verify.cpp: bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
+    @@ engine/src/kernels/cuda/qsa_decode_attn.cu: void turbo_attn_tables() {
+          done = true;
+      }
+      
+    -@@ engine/src/kernels/cuda/qsa_decode_attn.cu: __global__ void __launch_bounds__(THREADS) attn_chunk_kernel_pre75(const float*
+    +@@ engine/src/kernels/cuda/qsa_decode_attn.cu: __global__ void __launch_bounds__(THREADS) attn_chunk_rows_pre75_kernel(
+      }
+      #endif  // STRATA_ATTN_PRE75_BUILT
+      
+54:  fa688ee8b ! 54:  76a8d3967 [Engine] kv turbo: gather fallback vanilla codebooks out of __constant__ (Task 11)
+    @@ Commit message
+         (cherry picked from commit 4d9005b1e9819dd752877d2aa9776bb15f220efa)
+         (cherry picked from commit d4ce328fb184cd1fec8d7ca7ea5b6728e8c7c17a)
+         (cherry picked from commit fbabaf96266a1c35b8eab3a1fd37b4761a56f0fe)
+    +    (cherry picked from commit fa688ee8b34bd0931069343c6088797491299943)
+     
+      ## engine/src/kernels/cuda/kv_turbo.cu ##
+     @@ engine/src/kernels/cuda/kv_turbo.cu: __constant__ float c_turbo1_tcq_cb_v[256] = {0};
+55:  e46fdea6b ! 55:  82ccc8db1 [Benchmark] tq-opt: dflash2 spill fix, Task 8 piece 3 (TG inverse fusion), Task 11 receipts
+    @@ Commit message
+         (cherry picked from commit bb82c9545aa9d2535e18b50ca6439bf270cb1d96)
+         (cherry picked from commit 4cbd4cc0e651d957f4c4c0005e1b9262879c687d)
+         (cherry picked from commit 88b9ee85624a98a5ef978b378747177f03a7244c)
+    +    (cherry picked from commit e46fdea6b324ad8d22028e6f72c0af09a5f9e7c6)
+     
+      ## bench/results/2026-11-11-tq-opt/README.md ##
+     @@ bench/results/2026-11-11-tq-opt/README.md: GPU time (was 11.2%). The tier-sized-smem + thread-utilization surgery can win a
+56:  a468ad8d1 ! 56:  861118996 [Engine] rope: fuse the turbo forward rotation into the norm+rope epilogue (STRATA_TURBO_FUSE_ROT)
+    @@ Commit message
+         (cherry picked from commit a4b188d596408ed65bc2c4d53926f65e98609eb1)
+         (cherry picked from commit 2a254c6539c1cc91c06af664c801ee32ee6edb5f)
+         (cherry picked from commit f8eddec4d44f5e26bd1ae7e8042566f2b39e78dd)
+    +    (cherry picked from commit a468ad8d15017830ce80e85b28848b808818cbcd)
+     
+      ## engine/include/strata/core/mtp.hpp ##
+     @@ engine/include/strata/core/mtp.hpp: private:
+    -     /// The rest for row 0 at step row `step_row`: the attention from the q projection, the MLP, the final mixer,
+    -     /// the head, the draft and its probability.  Needs row 0's R_, inj_ and mixed_ (its q8_1 rows in xq_).
+    -     bool record_rest(int step_row, cudaStream_t cs, std::string& err);
+    +                            std::string& err);
+    +     bool capture_batch_slots(const std::vector<uintptr_t>& key, int n_cu, QsaState* const* states_cu, int n_acc,
+    +                              QsaState* const* states_acc, cudaGraphExec_t& out_exec, std::string& err);
+     -    void norm_rope(float* data, const float* gamma, int rows, int cols, const int32_t* p, cudaStream_t cs);
+     +    void norm_rope(float* data, const float* gamma, int rows, int cols, const int32_t* p, cudaStream_t cs, int fuse_rot = 0);
+          bool capture_prefill(int T, std::string& err);
+57:  29ff51cbd ! 57:  05e78ae99 [Benchmark] tq-opt: Task 8 piece 4 receipts - rotation fusion complete
+    @@ Commit message
+         (cherry picked from commit 24ab5a423faad610e73cdf67370c99564093d400)
+         (cherry picked from commit b4b039ecb6694e9a19ccfc961c5bab55d62302cb)
+         (cherry picked from commit 7453ae42d0b0545156bf0aa26a242cc084216fa2)
+    +    (cherry picked from commit 29ff51cbd1d2db061feb40e1f58ed89c45c48ed2)
+     
+      ## bench/results/2026-11-11-tq-opt/README.md ##
+     @@ bench/results/2026-11-11-tq-opt/README.md: b76d5c7a (Task 7 knob lift), b83bca3f (Task 6), fc0d1ed3 (Task 8 PP fusion), the
+58:  cb5c79d8d ! 58:  5322ef076 [Benchmark] tq-opt: fusion adoption A/B (6-boot house protocol) - parity, not adopted
+    @@ Commit message
+         (cherry picked from commit f6cf076fda81f2181956101128aa262dd1fb850b)
+         (cherry picked from commit d820030135dfbaa5a8d0258103fafa96512407b4)
+         (cherry picked from commit be33d6f4b12d11e91c54fc9c2a609103aa22803b)
+    +    (cherry picked from commit cb5c79d8d8cb0320959af12be5e16c14fa223854)
+     
+      ## bench/results/2026-11-11-tq-opt/README.md ##
+     @@ bench/results/2026-11-11-tq-opt/README.md: swap churn, one 62.0 outlier). **Reply sha AND draft counters identical in all 4
+59:  178fe8da4 ! 59:  3ed8d816a [Engine] qsa prompt: RAW8 raw-block staging for turbo8 (mirror of RAW4)
+    @@ Commit message
+         (cherry picked from commit cca42f772a716681cd0aef0ac1ae8ef997134074)
+         (cherry picked from commit cb8a7de95548819ce6d7f4d6dfae2595a1742ec5)
+         (cherry picked from commit ab9f3e2706577f1ef4ed3323a43d7bc693556efe)
+    +    (cherry picked from commit 178fe8da4facb95434e3d9e8a4725419f41120b3)
+     
+      ## engine/src/kernels/cuda/qsa_prompt_attn.cu ##
+     @@ engine/src/kernels/cuda/qsa_prompt_attn.cu: struct Smem {
+60:  c882b5419 ! 60:  3750a1aba [Layout] adapt the TurboQuant fork to 0.2.16's top-level move
+    @@ Commit message
+     
+         (cherry picked from commit b556e5194a90267378e0164e61beb419e1822143)
+         (cherry picked from commit c86de91e92087d10d4fb834680c93b965392af52)
+    +    (cherry picked from commit c882b541951bf7926b68389ccd25e2020d2586fc)
+     
+      ## bench/results/2026-10-09-turbo-kv/README.md => docs/bench-results/2026-10-09-turbo-kv/README.md ##
+     
+61:  7d917e5e4 ! 61:  91bddcbb7 [Benchmark] v0.2.16 rebase receipts: parity 5/5, same-night engine A/B, adoption boot
+    @@ Commit message
+     
+         (cherry picked from commit e8f38d6a05cd0d6e2ba1c3e562f7fe579e7588b8)
+         (cherry picked from commit 62942a1e2398362c40aff8914ab4535e1cc355d4)
+    +    (cherry picked from commit 7d917e5e420026961978732057850e526624456b)
+     
+      ## docs/bench-results/2026-11-18-v0216-rebase/README.md (new) ##
+     @@
+62:  77cc0c0e6 ! 62:  796f9cfbb [Benchmark] IQ3_S vs IQ4_XS model A/B: mirrored configs, 2 alternating rounds
+    @@ Commit message
+     
+         (cherry picked from commit 9c72aa6c47aeccbdb311ec16a2e06bc5f5d78677)
+         (cherry picked from commit 86a5f4d7b3a8a55f7e29180b59d88fa193cbbc1c)
+    +    (cherry picked from commit 77cc0c0e683fdc741f7cf82418268c0d608da6ae)
+     
+      ## docs/bench-results/2026-11-19-iq3s-vs-iq4xs/README.md (new) ##
+     @@
+63:  37b87f257 ! 63:  cb45ec54a [Benchmark] model KL panel: huihui IQ3_S vs UD IQ4_XS (teacher-forced, top-20)
+    @@ Commit message
+     
+         (cherry picked from commit 8e9d3073c309ee428d72cba0a3f41f3155915de9)
+         (cherry picked from commit 1ed81ccf48c9e517b7141c371f58b728f63762ed)
+    +    (cherry picked from commit 37b87f2575d9fffc864a4e977011173fbe616d32)
+     
+      ## docs/bench-results/2026-11-19-iq3s-vs-iq4xs-kl/.gitignore (new) ##
+     @@
+64:  3df790e1f ! 64:  5cdc46079 [Benchmark] IQ3_S live agent traffic at 200K+: 91-94 tok/s, acceptance 65-69%
+    @@ Commit message
+     
+         (cherry picked from commit cf873e0a53bfa7bc0265c0fc654403cea8cd80c1)
+         (cherry picked from commit 883f897d763cd106eecf0d24eb34819c84f08509)
+    +    (cherry picked from commit 3df790e1fd5af3e7a8191b4d14e5e8a722beb63a)
+     
+      ## docs/bench-results/2026-11-19-iq3s-vs-iq4xs/README.md ##
+     @@ docs/bench-results/2026-11-19-iq3s-vs-iq4xs/README.md: tg@46080(128), pp@32K(1), needle@32k depths 10/50/90. Harness: model_ab.py.
+65:  cc0efd558 ! 65:  61d4f1982 [Benchmark] two-slot concurrency on IQ3_S: works, but FIFO wins on this rig
+    @@ Commit message
+     
+         (cherry picked from commit 3b5ceffdb5185eec6b28cfeb64922988021ca382)
+         (cherry picked from commit 5e01e30a3c0779d889d07af265a42bd208226e9c)
+    +    (cherry picked from commit cc0efd5585323739aacf608633dce8789fa3a1ab)
+     
+      ## docs/bench-results/2026-11-19-iq3s-2slot/.gitignore (new) ##
+     @@
+66:  4ed058471 ! 66:  5fdf2fcbf [WIP] HyperQwen ports: fp16 GDN state storage + draft-vocab recalibration harness
+    @@ Commit message
+     
+         (cherry picked from commit 8c9a083816c3a29a4c15830e466c8a8119dc29c0)
+         (cherry picked from commit 930bff2ccdbf37f4127508cbcefe1b42828f1886)
+    +    (cherry picked from commit 4ed05847170f82dd184d1124c51af85b043b9b06)
+     
+      ## docs/bench-results/2026-11-19-hyperqwen-ports-iq4xs/ab-fp16.jsonl (new) ##
+     @@
+67:  e2653a59a ! 67:  e60df8117 HyperQwen ports adopted on house IQ4_XS: fp16 GDN state + 27K own-corpus draft vocab
+    @@ Commit message
+     
+         (cherry picked from commit c106455fc25d4987f1ee93bf2b0b8c5f7c77ae9f)
+         (cherry picked from commit 7fcff0e4a6e104fdcad4c880b0e658916cadad3a)
+    +    (cherry picked from commit e2653a59a2ea8dea6ee56716a5e497865c702807)
+     
+      ## docs/bench-results/2026-11-19-hyperqwen-ports-iq4xs/REPORT.md (new) ##
+     @@
+68:  dc61d569d ! 68:  e9b8dfa3f [Benchmark] v0.2.17 rebase receipts: 65+2 picks, 1 additive conflict, zero diff-of-diffs drift, parity 6/6, adoption boot 7171 slots
+    @@ Commit message
+         [Benchmark] v0.2.17 rebase receipts: 65+2 picks, 1 additive conflict, zero diff-of-diffs drift, parity 6/6, adoption boot 7171 slots
+     
+         (cherry picked from commit 7954d5bb822d68fc637ec8be341562ba9c087759)
+    +    (cherry picked from commit dc61d569d0df7e230ee254fc73ffd53713ec82c3)
+     
+      ## docs/bench-results/2026-11-20-v0217-rebase/RECEIPTS.md (new) ##
+     @@
+69:  4e5b44b8f ! 69:  d9b4337e9 [Engine] adapt the fp16 GDN state port to 0.2.19's GDN megakernel seam
+    @@ Commit message
+     
+         Part of the v0.2.19 rebase: 68 picks + this adaptation.
+     
+    +    (cherry picked from commit 4e5b44b8f3208148250f2ddcc4a9498c5dcf60a2)
+    +
+      ## engine/src/core/verify.cpp ##
+     @@
+      #include "strata/core/defaults_026.hpp"
+    @@ engine/src/core/verify.cpp
+      #include "strata/kernels/gfx_arch.hpp"
+     +#include "strata/kernels/gdn_state16.hpp"
+      #include "strata/core/verify.hpp"
+    + #include "strata/core/peer_experts.hpp"
+      #include "strata/core/pending_cuda_error.hpp"
+    - #include "strata/core/window_evict.hpp"
+     @@ engine/src/core/verify.cpp: bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
+                      float* hb = h_L_ + (size_t) gi * MT * C;
+                      float* gate = gate_L_ + (size_t) gi * MT * HV;
+70:  8a63fe321 ! 70:  4a3700b72 toolchain gates: gr_write_norm_rs sm_86 allowance 40 -> 96 (0.2.19 upstream kernel, measured)
+    @@ Commit message
+         Upstream kernel, not the fork's — allowance updated to the measured value
+         so the guard stays green and honest. Part of the v0.2.19 rebase.
+     
+    +    (cherry picked from commit 8a63fe3213cef53a9b95bc80babd84da733e2748)
+    +
+      ## tools/check_cuda_spills.py ##
+     @@ tools/check_cuda_spills.py: ALLOWED = {
+          "strata::prefill::mmq::{anonymous}::iq4_w4a8_kernel": {"sm_86": (40, 0)},
+71:  e343aa207 ! 71:  4bd480664 [Benchmark] v0.2.19 rebase receipts: 68 picks + 2 adaptations, parity 6/6, QFUSE/LFUSE isolated via vanilla control, adoption 7169 slots
+    @@ Commit message
+         Adopted on house IQ4_XS with STRATA_QFUSE=0 STRATA_LFUSE=0 in the config env
+         (IQ3_S mirrored untested): 11 sm_86 defaults on, 7169 slots, probe exact.
+     
+    +    (cherry picked from commit e343aa20713727e243212c2266e2fd088104763f)
+    +
+      ## docs/bench-results/2026-11-22-v0219-rebase/RECEIPTS.md (new) ##
+     @@
+     +# v0.2.19 rebase receipts (2026-11-22)
+    @@ docs/bench-results/README.md: Raw results and short reports from measurement run
+      the Strata version, hardware and method of its own day, and none is a statement about a later release. Current numbers are in the
+      [docs](../README.md) and the [README](../../README.md); how to measure is in [BENCHMARK_PROTOCOL.md](../BENCHMARK_PROTOCOL.md).
+      
+    --This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 143 folders and 3 loose files, 2188 files in all.
+    -+This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 155 folders and 3 loose files, 2496 files in all.
+    +-This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 152 folders and 3 loose files, 2268 files in all.
+    ++This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 164 folders and 3 loose files, 2524 files in all.
+      
+      
+      ## 2026-09
+    @@ docs/bench-results/README.md: This page is built by `python tools/bench_results_
+      | [2026-10-20-0.2.1-idle-gpu](2026-10-20-0.2.1-idle-gpu/) | The idle GPUs (proposal 2507-0): what the existing switches do on NVIDIA | 15 |
+      
+     @@ docs/bench-results/README.md: This page is built by `python tools/bench_results_index.py` (`--check` fails whe
+    - 
+      | Folder | What | Files |
+      | --- | --- | ---: |
+    + | [2026-11-07-community-rtx-4060-ti-plus-rtx-3090-ud-q5-k-xl](2026-11-07-community-rtx-4060-ti-plus-rtx-3090-ud-q5-k-xl/) | Community benchmark on NVIDIA GeForce RTX 4060 Ti + NVIDIA GeForce RTX 3090 | 3 |
+     +| [2026-11-11-tq-opt](2026-11-11-tq-opt/) | 2026-11-11: TurboQuant optimization backlog execution (merge/v0.2.12) | 94 |
+      | [2026-11-14-rdna2-pcie-auto](2026-11-14-rdna2-pcie-auto/) | PcieAuto on gfx103x: the decode miss split from the CPU pool's speed (#4007) | 3 |
+    -+| [2026-11-18-v0216-rebase](2026-11-18-v0216-rebase/) | v0.2.16 rebase receipts (2026-11-18/19) | 5 |
+    -+| [2026-11-19-hyperqwen-ports-iq4xs](2026-11-19-hyperqwen-ports-iq4xs/) | HyperQwen ports — final report (IQ4_XS rig, 2026-11-19) | 124 |
+    ++| [2026-11-18-v0216-rebase](2026-11-18-v0216-rebase/) | v0.2.16 rebase receipts (2026-11-18/19) | 3 |
+    ++| [2026-11-19-hyperqwen-ports-iq4xs](2026-11-19-hyperqwen-ports-iq4xs/) | HyperQwen ports — final report (IQ4_XS rig, 2026-11-19) | 75 |
+     +| [2026-11-19-iq3s-2slot](2026-11-19-iq3s-2slot/) | Two-slot concurrency test, huihui IQ3_S (2026-11-19) | 4 |
+     +| [2026-11-19-iq3s-vs-iq4xs](2026-11-19-iq3s-vs-iq4xs/) | IQ3_S vs IQ4_XS model A/B (2026-11-19) | 3 |
+     +| [2026-11-19-iq3s-vs-iq4xs-kl](2026-11-19-iq3s-vs-iq4xs-kl/) | Model KL panel: huihui IQ3_S vs UD IQ4_XS (2026-11-19) | 9 |
+    + | [2026-11-20-q36-kv-precision](2026-11-20-q36-kv-precision/) | q36 --kv fp32/fp16/fp8/fp4 — memory width for the K/V cache | 1 |
+    + | [2026-11-20-standard-rtx-3090-7c2c22d0](2026-11-20-standard-rtx-3090-7c2c22d0/) | Strata standard benchmark: NVIDIA GeForce RTX 3090 | 7 |
+     +| [2026-11-20-v0217-rebase](2026-11-20-v0217-rebase/) | v0.2.17 rebase receipts (2026-11-20) | 4 |
+    -+| [2026-11-22-v0219-rebase](2026-11-22-v0219-rebase/) | v0.2.19 rebase receipts (2026-11-22) | 12 |
+    - 
+    - ## Loose files
+    - 
+    + | [2026-11-22-community-rtx-4090-qwen3-8-flash-next-unsloth-ud-iq3-xxs](2026-11-22-community-rtx-4090-qwen3-8-flash-next-unsloth-ud-iq3-xxs/) | Community benchmark on NVIDIA GeForce RTX 4090 | 3 |
+    + | [2026-11-22-community-rx-9070-xt](2026-11-22-community-rx-9070-xt/) | Community benchmark on Radeon RX 9070 XT 16 GB (gfx1201), Linux, Strata 0.2.20 | 34 |
+    + | [2026-11-22-standard-rtx-5060-ti-31ebb369](2026-11-22-standard-rtx-5060-ti-31ebb369/) | Strata standard benchmark: NVIDIA GeForce RTX 5060 Ti | 8 |
+    ++| [2026-11-22-v0219-rebase](2026-11-22-v0219-rebase/) | v0.2.19 rebase receipts (2026-11-22) | 11 |
+    + | [2026-11-23-standard-rx-9070-xt-3900x-0e6041d3](2026-11-23-standard-rx-9070-xt-3900x-0e6041d3/) | Strata standard benchmark: AMD Radeon | 8 |
+    + | [2026-11-23-standard-rx-9070-xt-3900x-1e463ce6](2026-11-23-standard-rx-9070-xt-3900x-1e463ce6/) | Strata standard benchmark: AMD Radeon | 8 |
+    + | [2026-11-23-standard-rx-9070-xt-3900x-bbb73d60](2026-11-23-standard-rx-9070-xt-3900x-bbb73d60/) | Strata standard benchmark: AMD Radeon | 8 |
+72:  61653f388 ! 72:  f3cab5109 [Benchmark] tuning validation: calibration + Hermes expert-profile vs manual house config
+    @@ Commit message
+         overstates agent decode speed), and profile traces must match the target routing
+         regime (short-gen traces mis-rank long-context experts).
+     
+    +    (cherry picked from commit 61653f38804cc90c89f3e60862e9822b889fa174)
+    +
+      ## docs/bench-results/2026-11-23-tuning-validation/RECEIPTS.md (new) ##
+     @@
+     +# Tuning validation: can the calibration + expert-profile tuning beat the manual house config? (2026-11-23)
+    @@ docs/bench-results/README.md: Raw results and short reports from measurement run
+      the Strata version, hardware and method of its own day, and none is a statement about a later release. Current numbers are in the
+      [docs](../README.md) and the [README](../../README.md); how to measure is in [BENCHMARK_PROTOCOL.md](../BENCHMARK_PROTOCOL.md).
+      
+    --This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 155 folders and 3 loose files, 2496 files in all.
+    -+This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 156 folders and 3 loose files, 2501 files in all.
+    +-This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 164 folders and 3 loose files, 2524 files in all.
+    ++This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 165 folders and 3 loose files, 2529 files in all.
+      
+      
+      ## 2026-09
+     @@ docs/bench-results/README.md: This page is built by `python tools/bench_results_index.py` (`--check` fails whe
+    - | [2026-11-19-iq3s-vs-iq4xs-kl](2026-11-19-iq3s-vs-iq4xs-kl/) | Model KL panel: huihui IQ3_S vs UD IQ4_XS (2026-11-19) | 9 |
+    - | [2026-11-20-v0217-rebase](2026-11-20-v0217-rebase/) | v0.2.17 rebase receipts (2026-11-20) | 4 |
+    - | [2026-11-22-v0219-rebase](2026-11-22-v0219-rebase/) | v0.2.19 rebase receipts (2026-11-22) | 12 |
+    + | [2026-11-23-standard-rx-9070-xt-3900x-0e6041d3](2026-11-23-standard-rx-9070-xt-3900x-0e6041d3/) | Strata standard benchmark: AMD Radeon | 8 |
+    + | [2026-11-23-standard-rx-9070-xt-3900x-1e463ce6](2026-11-23-standard-rx-9070-xt-3900x-1e463ce6/) | Strata standard benchmark: AMD Radeon | 8 |
+    + | [2026-11-23-standard-rx-9070-xt-3900x-bbb73d60](2026-11-23-standard-rx-9070-xt-3900x-bbb73d60/) | Strata standard benchmark: AMD Radeon | 8 |
+     +| [2026-11-23-tuning-validation](2026-11-23-tuning-validation/) | Tuning validation: can the calibration + expert-profile tuning beat the manual house config? (2026-11-23) | 5 |
+      
+      ## Loose files
+73:  a29355de1 ! 73:  24854ce28 [Benchmark] 512K yarn context-extension test: 6/6 needles found past trained 262K
+    @@ Commit message
+         needle is an easy task so this proves function not trained-equivalent quality.
+         Config kept ready, not adopted (sessions sit under 256K). House serve restored.
+     
+    +    (cherry picked from commit a29355de1e77041d7ca29c6cda710f3dee6b2dab)
+    +
+      ## docs/bench-results/2026-11-23-tuning-validation/RECEIPTS.md ##
+     @@ docs/bench-results/2026-11-23-tuning-validation/RECEIPTS.md: The candidate lost on both. The adaptive-tier gain on short generic decode did N
+      
+74:  a4dc896a3 ! 74:  e9ab43ce7 [Feature] temporary chat: a Temporary toggle keeps the chat off disk, and the engine learns to FORGET
+    @@ Commit message
+         route, the out-of-step engine); conversation_spill_test 74/74; the serve suite runs 78/78; the web
+         tests pass; strata links clean.
+     
+    +    (cherry picked from commit a4dc896a30c5150193fd0c57cc66e77877e437f5)
+    +
+      ## engine/src/program/generate.cpp ##
+     @@ engine/src/program/generate.cpp: int main(int argc, char** argv) {
+                  stop_req.store(false);   // a STOP that arrived between requests is stale
+    @@ terminal/serve/server.py: class StrataEngine:
+              """End the engine process: STOP + QUIT first (the engine frees its memory itself - unpinning tens of GB can take
+              a while; ENGINE_QUIT_WAIT_S), then terminate (ENGINE_TERM_WAIT_S), then kill (ENGINE_KILL_WAIT_S).  Raises
+     @@ terminal/serve/server.py: class Service:
+    -         def error(code, message):
+    -             return code, {"error": {"code": code, "message": message,
+                                          "type": "invalid_request_error" if code < 500 else "server_error"}}
+    +         if self.model_arch == "hy4-flash":
+    +             return error(501, "hy4-flash does not support session files")
+     +        if action == "forget":
+     +            # FORGET (the temporary chat's eraser): parked conversations and their SSD files go.  It saves nothing,
+     +            # so it needs no slot_save_path; parallel requests share the engine's control lines, so as with

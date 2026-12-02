@@ -4,7 +4,7 @@ Raw results and short reports from measurement runs, one folder per run, named b
 the Strata version, hardware and method of its own day, and none is a statement about a later release. Current numbers are in the
 [docs](../README.md) and the [README](../../README.md); how to measure is in [BENCHMARK_PROTOCOL.md](../BENCHMARK_PROTOCOL.md).
 
-This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 165 folders and 3 loose files, 2529 files in all.
+This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 166 folders and 3 loose files, 2601 files in all.
 
 
 ## 2026-09
@@ -170,8 +170,8 @@ This page is built by `python tools/bench_results_index.py` (`--check` fails whe
 | [2026-11-07-community-rtx-4060-ti-plus-rtx-3090-ud-q5-k-xl](2026-11-07-community-rtx-4060-ti-plus-rtx-3090-ud-q5-k-xl/) | Community benchmark on NVIDIA GeForce RTX 4060 Ti + NVIDIA GeForce RTX 3090 | 3 |
 | [2026-11-11-tq-opt](2026-11-11-tq-opt/) | 2026-11-11: TurboQuant optimization backlog execution (merge/v0.2.12) | 94 |
 | [2026-11-14-rdna2-pcie-auto](2026-11-14-rdna2-pcie-auto/) | PcieAuto on gfx103x: the decode miss split from the CPU pool's speed (#4007) | 3 |
-| [2026-11-18-v0216-rebase](2026-11-18-v0216-rebase/) | v0.2.16 rebase receipts (2026-11-18/19) | 3 |
-| [2026-11-19-hyperqwen-ports-iq4xs](2026-11-19-hyperqwen-ports-iq4xs/) | HyperQwen ports — final report (IQ4_XS rig, 2026-11-19) | 75 |
+| [2026-11-18-v0216-rebase](2026-11-18-v0216-rebase/) | v0.2.16 rebase receipts (2026-11-18/19) | 5 |
+| [2026-11-19-hyperqwen-ports-iq4xs](2026-11-19-hyperqwen-ports-iq4xs/) | HyperQwen ports — final report (IQ4_XS rig, 2026-11-19) | 124 |
 | [2026-11-19-iq3s-2slot](2026-11-19-iq3s-2slot/) | Two-slot concurrency test, huihui IQ3_S (2026-11-19) | 4 |
 | [2026-11-19-iq3s-vs-iq4xs](2026-11-19-iq3s-vs-iq4xs/) | IQ3_S vs IQ4_XS model A/B (2026-11-19) | 3 |
 | [2026-11-19-iq3s-vs-iq4xs-kl](2026-11-19-iq3s-vs-iq4xs-kl/) | Model KL panel: huihui IQ3_S vs UD IQ4_XS (2026-11-19) | 9 |
@@ -181,11 +181,17 @@ This page is built by `python tools/bench_results_index.py` (`--check` fails whe
 | [2026-11-22-community-rtx-4090-qwen3-8-flash-next-unsloth-ud-iq3-xxs](2026-11-22-community-rtx-4090-qwen3-8-flash-next-unsloth-ud-iq3-xxs/) | Community benchmark on NVIDIA GeForce RTX 4090 | 3 |
 | [2026-11-22-community-rx-9070-xt](2026-11-22-community-rx-9070-xt/) | Community benchmark on Radeon RX 9070 XT 16 GB (gfx1201), Linux, Strata 0.2.20 | 34 |
 | [2026-11-22-standard-rtx-5060-ti-31ebb369](2026-11-22-standard-rtx-5060-ti-31ebb369/) | Strata standard benchmark: NVIDIA GeForce RTX 5060 Ti | 8 |
-| [2026-11-22-v0219-rebase](2026-11-22-v0219-rebase/) | v0.2.19 rebase receipts (2026-11-22) | 11 |
+| [2026-11-22-v0219-rebase](2026-11-22-v0219-rebase/) | v0.2.19 rebase receipts (2026-11-22) | 13 |
 | [2026-11-23-standard-rx-9070-xt-3900x-0e6041d3](2026-11-23-standard-rx-9070-xt-3900x-0e6041d3/) | Strata standard benchmark: AMD Radeon | 8 |
 | [2026-11-23-standard-rx-9070-xt-3900x-1e463ce6](2026-11-23-standard-rx-9070-xt-3900x-1e463ce6/) | Strata standard benchmark: AMD Radeon | 8 |
 | [2026-11-23-standard-rx-9070-xt-3900x-bbb73d60](2026-11-23-standard-rx-9070-xt-3900x-bbb73d60/) | Strata standard benchmark: AMD Radeon | 8 |
-| [2026-11-23-tuning-validation](2026-11-23-tuning-validation/) | Tuning validation: can the calibration + expert-profile tuning beat the manual house config? (2026-11-23) | 5 |
+| [2026-11-23-tuning-validation](2026-11-23-tuning-validation/) | Tuning validation: can the calibration + expert-profile tuning beat the manual house config? (2026-11-23) | 7 |
+
+## 2026-12
+
+| Folder | What | Files |
+| --- | --- | ---: |
+| [2026-12-02-v0224-rebase](2026-12-02-v0224-rebase/) | v0.2.24 rebase receipts — TurboQuant fork (house IQ4_XS), 2026-12-02 | 17 |
 
 ## Loose files
 

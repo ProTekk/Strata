@@ -1,0 +1,17 @@
+# per-file normalized diff-of-diffs: old(c6f6427d9..a4dc896a3) vs new(03bb4f48b..e9ab43ce7)
+# 335 files in fork delta; files whose +/- lines differ:
+DRIFT: docs/bench-results/README.md
+DRIFT: engine/src/kernels/cuda/qsa_decode_attn.cu
+
+## qsa_decode_attn.cu drift detail (benign: upstream centralized batch_rows kv_mode + pre75 body/wrapper TIER adaptation)
+23a24,25
+> -    attn_chunk_pre75_body<KV_MODE, NC_, DPP_>(q, p, ids, step, n_kv_heads, page_size, scale, part_acc, part_m, part_l,
+> +    attn_chunk_pre75_body<KV_MODE, NC_, DPP_, TIER>(q, p, ids, step, n_kv_heads, page_size, scale, part_acc, part_m, part_l,
+66,67d67
+< +    const int kv_mode = attn_kv_mode(pools);
+< -    const int kv_mode = pools.k_q4 != nullptr ? 2 : (pools.k_q != nullptr && pools.v_q4 != nullptr ? 3
+208d207
+< -                        : (pools.k_q != nullptr ? 1 : 0));
+238a238,239
+> -template <int KV_MODE, int NC_ = 2, bool DPP_ = false>
+> +template <int KV_MODE, int NC_ = 2, bool DPP_ = false, int TIER = 0>

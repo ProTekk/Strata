@@ -1,0 +1,17 @@
+Test project /home/jacob/strata-clean-rebase/build-tests
+    Start 112: qsa_prompt_attn_parity
+1/6 Test #112: qsa_prompt_attn_parity ...........   Passed   17.93 sec
+    Start 113: kv_turbo_parity
+2/6 Test #113: kv_turbo_parity ..................   Passed    1.62 sec
+    Start 118: qsa_merge_daily_parity_default
+3/6 Test #118: qsa_merge_daily_parity_default ...   Passed    1.58 sec
+    Start 119: qsa_merge_daily_parity_daily
+4/6 Test #119: qsa_merge_daily_parity_daily .....   Passed    1.45 sec
+    Start 142: gdn_state16_parity
+5/6 Test #142: gdn_state16_parity ...............   Passed    0.29 sec
+    Start 199: rope_parity
+6/6 Test #199: rope_parity ......................   Passed    0.14 sec
+
+100% tests passed, 0 tests failed out of 6
+
+Total Test time (real) =  23.05 sec
