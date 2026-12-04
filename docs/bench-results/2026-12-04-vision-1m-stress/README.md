@@ -40,5 +40,16 @@ at 1M it also costs ~8% shallow/deep tg. Image speed advantage (3-6x) holds at e
 - 512K yarn (either vision): dominated by native 1M — no reason to keep yarn on this pack.
 House restored to the adopted state (512K yarn + CPU vision) pending Jacob's pick.
 
+## ADOPTED (12/04 ~14:40, Jacob: "im good with the 1m + gpu, i want to play around with it in real world")
+House :9000 now runs THIS config: --max-context 1048576, NO rope flags, --expert-cache auto
+(9557 slots / 15.87 GiB), --vram-reserve-mib 391, GPU reader eager (951 MiB, warm 0.4 s).
+model_name changed to qwen4-orca-1m-gpu — a FRESH conversation namespace on purpose: parked
+512K-yarn KV snapshots carry yarn rotations and must not resume into a no-rope-scaling serve.
+Verified: /health max_context 1048576 + images:true, fill 9557/15.87, no LOW warning, text
+probe 1728, image probe accurate (tg 233.6). Rollback chain: config .bak-512k-cpu (tq engine,
+512K yarn + CPU vision) and .bak-0225 (old 0.1.73 engine); binary banked
+~/Strata-data/binaries/strata-0225-qwen4-99c4933ca. Real-world notes: full 1M prompt ~5.5 min
+TTFT, 200K ~50 s; watch live-traffic draft acceptance (the known cross-base shift class).
+
 Files: receipts.jsonl, cfg-{cpu,gpu}.json, vision_1m_bench.py, needles-*.json, images,
 server-{cpu,gpu}.log (this dir).
