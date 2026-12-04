@@ -67,3 +67,15 @@ traffic before calling any quality concern real. Adoption of tq/0226 is pending 
 House serve restored: strata-house.service, /health loaded:true, expert cache 10240 slots 17.00 GiB,
 probe 144*12=1728. Files: receipts.jsonl, needles-*.json, cfg-*.json, hq_bench_ab.py, build.log,
 server-*.log (this dir).
+
+## ADOPTED (12/04 ~13:40 EST, Jacob's call: "lets stick to the new official with our turbo commits")
+House :9000 now runs THIS branch's engine: strata-qwen4-merged-turbo4.json exe/cwd swapped to
+~/strata-0226-tq/build/strata (0.1.74); run script, server.py (strata-rebase-0225) and venv
+unchanged — the exact arm-U combination the A/B validated. model_name kept (qwen4-orca-merged-tq)
+for conversation-spill continuity (turbo4 snapshot format identical, parity bit-exact).
+Adoption boot verified: engine process path = tq build, "session is up (engine 0.1.74)",
+expert cache 10240 slots 17.00 GiB, verify windows captured no-error, probe 144*12=1728
+(tg 193.1, drafts 2/4). Rollback: config .bak-0225 + binary banked at
+~/Strata-data/binaries/strata-0225-qwen4-99c4933ca (0.1.73) — revert exe/cwd, restart strata-house.
+Post-swap watch item: live-traffic draft acceptance (the A/B showed topic-dependent acceptance
+shifts between bases; rollback trigger = sustained acceptance/tg degradation on real chats).
