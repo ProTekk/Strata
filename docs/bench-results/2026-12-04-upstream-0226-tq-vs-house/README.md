@@ -79,3 +79,16 @@ expert cache 10240 slots 17.00 GiB, verify windows captured no-error, probe 144*
 ~/Strata-data/binaries/strata-0225-qwen4-99c4933ca (0.1.73) — revert exe/cwd, restart strata-house.
 Post-swap watch item: live-traffic draft acceptance (the A/B showed topic-dependent acceptance
 shifts between bases; rollback trigger = sustained acceptance/tg degradation on real chats).
+
+## Vision added (12/04 ~13:42, Jacob: "did we grab the vision files yet?")
+mmproj-F16.gguf from unsloth/Qwen4-35B-A3B-GGUF @85a51187d9 (899,283,200 B; sha256
+3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6 = HF LFS oid; GGUF arch clip,
+type mmproj) hardlinked to ~/Strata-data/models/mmproj-Qwen4-35B-A3B-F16.gguf. CPU strata-vision
+built from THIS tree (terminal/tools/vision, STRATA_VISION_CUDA=OFF default):
+build-vision/bin/strata-vision — qwen3vl_merger tower, 27 layers, width 1152, 16 threads,
+0 MiB VRAM, loads in 0.6 s. Config vision block gpu:false (exe/mmproj/model=orca trunk/
+max_tokens 1024). Restart verified: /health images:true, expert fill UNCHANGED 10240 slots /
+17.00 GiB, --vision in engine argv, conversation-cache-mib auto-adjusted 13056->12288 by
+server.py. Image probe accurate (red circle + black outline, blue rectangle, text placement),
+tg 257.8 @ 261 prompt tokens. Cache-layout note: hub-root blob basename is NOT the content
+hash — verify against the per-repo blob symlink name or HF lfs.oid (hf-download skill patched).
