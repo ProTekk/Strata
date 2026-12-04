@@ -449,16 +449,16 @@ __global__ void __launch_bounds__(THREADS, (KV_MODE == 5 && TIER == kTurbo4) ? 3
         if constexpr (KV_MODE == 5) {
             if (qsa_pools_fp8(p)) {
                 // --kv fp8: E4M3 pieces x the group's fp16 scale into the same fp16 rows (scales 1 downstream).
-                // fp8 launches with TIER=0 (kTurbo8, never kTurbo4), so RAW4 is false here; the guard keeps this
-                // half-row body out of the turbo4 RAW4 instantiation (uint32 rows).
-                if constexpr (!Smem<KV_MODE, PF, TIER>::RAW4) {
+                // fp8 launches with the TIER=-1 sentinel (half rows); the guard keeps this body out of the
+                // turbo RAW4/RAW8 instantiations (uint32 rows, TIER 0/1).
+                if constexpr (!Smem<KV_MODE, PF, TIER>::RAW) {
                 constexpr int ITEMS = HD / 8;
                 for (int i = t; i < 2 * CH * ITEMS; i += THREADS) {
                     const int kv = i / (CH * ITEMS), rem = i % (CH * ITEMS), c = rem / ITEMS, e = rem % ITEMS;
                     const long long r = S.row[c];
                     uint4 o = make_uint4(0, 0, 0, 0);
                     if (r >= 0) o = fp8_piece_h8(kv == 0 ? p.k_q : p.v_q, kv == 0 ? p.k_scale : p.v_scale, r, e);
-                    __half* dst = kv == 0 ? &S.k[c][e * 8] : &S.v[c][e * 8];
+                    __half* dst = kv == 0 ? &S.kv.k[c][e * 8] : &S.kv.v[c][e * 8];
                     *reinterpret_cast<uint4*>(dst) = o;
                 }
                 for (int i = t; i < CH * 4; i += THREADS) {
@@ -2996,7 +2996,8 @@ bool qsa_prompt_attn_batch(const float* q, const QsaAttnPools& pools, const int3
 #if defined(STRATA_KV_FP8)
     if (qsa_pools_fp8(pools) && pools.k_q != nullptr && pools.v_q4 == nullptr) {   // --kv fp8: E4M3 bytes, mode 5 (fp16 tensor-core kernel; Volta: the decode path)
         if (!pools.v_q || !pools.k_scale || !pools.v_scale || volta) return false;
-        return launch<5>(q, pools, ids, steps, cap, s, attn, n_q, st);
+        // TIER=-1 sentinel: the half-row Smem (RAW4/RAW8 key off TIER 1/0, which belong to turbo4/turbo8)
+        return launch<5, false, -1>(q, pools, ids, steps, cap, s, attn, n_q, st);
     }
 #endif
     if (pools.k_q != nullptr && pools.v_q4 != nullptr) {   // hybrid K8V4: int8 K + dequantized-q4 V
