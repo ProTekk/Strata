@@ -62,3 +62,38 @@ strata-qwen4-orca-1m-gpu.json.bak-0226 + branch tq/0226 (ProTekk) — revert exe
 binary, restart strata-house. Post-swap watch item: live-traffic draft acceptance (same as 12/04).
 Files: receipts.jsonl, needles-*.json, cfg-*.json (as-booted, hq-* namespaces), hq_bench_ab.py,
 ab-console.log, server-*.log, server-*-stderr.log (this dir).
+
+## TG-regression investigation (Jacob's ask, 12/05 ~12:40)
+
+Question: are the negative tg medians (shallow -4.8%, vdeep -2.9%) a real decode regression?
+Verdict: NO — raw decode is flat; the medians are acceptance noise + boot-order machine state.
+
+Evidence (iso_probe.py / iso_probe2.py, receipts iso-probe.jsonl / iso2-probe.jsonl, texts iso*-text-*):
+1. Decode-kernel change does not run on this card: v0.2.28's only native decode-kernel change is
+   STRATA_GU_NT512 (16-warp gate/up + down, claimed bit-identical), auto-on ONLY for sm_120/sm_89
+   (5090/4090); sm_86 keeps the 8-warp kernels. The modified files that DO run here are prefill:
+   moe_fused_iq.cu (+88), fused_gr.cu (+22), prefill/kernels.cu, fused_tile_rule.hpp — the PP win.
+2. Acceptance-decoupled decode (noMTP arms: --mtp dropped; suffix/lookup drafts remain, so
+   tg corrected by (predicted_n - accepted)/predicted_n): shallow +1.6%, deep -0.9%, vdeep +0.6%.
+   The --spec 0 route is impossible (native pack requires --spec >= 2); --spec-min-p 1.0 gating
+   (v2) still passes p==1.0f drafts on confident tokens — corrected v2 agrees: +3.5/-2.0/+1.6%.
+3. Same-binary boot noise is the size of the "regression": old binary, same station-46K prompt,
+   battery r0 vs iso s4old boot: tg 161.2 -> 178.3 (+10.6%) AND the greedy text differs between
+   boots of the SAME binary (prefill auto chunk picks rounding-level variants by machine state —
+   the documented pf_switch_min_t class; needles/KL are the oracles, not text/hash equality).
+4. Same-binary acceptance drift across days (0226 arm yesterday vs old arm today):
+   deep46K [41.5, 78.4] -> [61.4, 75.0]; vdeep [76.0, 72.1] -> [67.3, 63.6]. The environmental
+   swing equals or exceeds the cross-arm deltas (fact #370 precedent, closed the same way 10/17).
+5. Residency identical: expert hit 96.5-99.8% both arms per request class, KV VRAM-hit pattern
+   identical (98.6/97.7/92.3/88.8 vs 98.7/97.8/91.9/87.8 ...), fill 9557/15.87 all boots.
+6. Verify width-sensitivity is PRE-EXISTING: old engine spec4 vs spec2 greedy text also DIFFERS
+   (GDN state expand/compress boundaries move with window width) — not a 0228 regression.
+7. Round-time estimate (1+4*accept)/tg from engine counters: mean ~-1% excluding reproduce
+   (suffix drafts break the model there), swings both directions, no systematic direction.
+
+What DID change: prefill FP order (the +20-24% PP kernels) shifts near-tie top-1 picks, so
+greedy text diverges chaologically and draft acceptance moves topic-dependently. Quality gates:
+needles 12/12 both arms; no systematic direction in the reproduce-format flips (old wins r1,
+new wins r0). Optional deeper gate if wanted: teacher-forced KL panel (model_kl.py adapted to
+the orca pack) to quantify logit drift directly.
+House serve restored after the probes: loaded ~20 s, probe ok.
