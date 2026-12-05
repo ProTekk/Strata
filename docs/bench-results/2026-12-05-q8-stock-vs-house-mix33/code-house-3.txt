@@ -1,0 +1,16 @@
+The user wants a Python function that counts words. Return only one python code block.
+
+Considerations: lowercase words, whitespace-separated. Should we strip punctuation? The spec says words are whitespace-separated, so just split() and lower().
+
+Use collections.Counter or dict. Return dict mapping each lowercase word to count.
+
+Let me write it cleanly.
+
+I should return only the code block, no other text.```python
+from collections import Counter
+
+
+def count_words(s):
+    """Return a dict mapping each lowercase whitespace-separated word in s to its count."""
+    return dict(Counter(word.lower() for word in s.split()))
+```

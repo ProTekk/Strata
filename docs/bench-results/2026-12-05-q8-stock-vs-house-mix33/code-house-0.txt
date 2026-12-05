@@ -1,0 +1,51 @@
+The user wants a Python function merge_sorted that merges two sorted lists into a single sorted list. Return only one code block.
+
+I'll implement the standard two-pointer merge.
+
+Should handle general case. Let me write it cleanly.
+
+Note: "Return only one ```python code block containing the function, no other text." So just the code block.
+
+I'll include a docstring maybe. Keep it simple.
+
+Consider stability: use <= to prefer a's elements.
+
+Implementation:
+
+```python
+def merge_sorted(a, b):
+    """Return a new sorted list containing all elements of sorted lists a and b."""
+    result = []
+    i = j = 0
+    len_a, len_b = len(a), len(b)
+    while i < len_a and j < len_b:
+        if b[j] < a[i]:
+            result.append(b[j])
+            j += 1
+        else:
+            result.append(a[i])
+            i += 1
+    result.extend(a[i:])
+    result.extend(b[j:])
+    return result
+```
+
+That's fine.```python
+def merge_sorted(a, b):
+    """Merge two sorted lists into a single sorted list (stable, O(len(a)+len(b)))."""
+    result = []
+    i = j = 0
+    len_a, len_b = len(a), len(b)
+
+    while i < len_a and j < len_b:
+        if b[j] < a[i]:          # '<' keeps the merge stable (ties favor a)
+            result.append(b[j])
+            j += 1
+        else:
+            result.append(a[i])
+            i += 1
+
+    result.extend(a[i:])         # append any leftovers
+    result.extend(b[j:])
+    return result
+```

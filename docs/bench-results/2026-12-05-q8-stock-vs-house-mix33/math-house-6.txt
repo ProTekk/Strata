@@ -1,0 +1,23 @@
+We need 2x + 7 = 31 → 2x = 24 → x = 12.
+
+Let me present reasoning briefly.**Setting up the equation**
+
+Let the unknown number be *x*.
+
+"A number doubled plus 7 equals 31" translates to:
+
+$$2x + 7 = 31$$
+
+**Solving**
+
+Subtract 7 from both sides:
+
+$$2x = 31 - 7 = 24$$
+
+Divide both sides by 2:
+
+$$x = \frac{24}{2} = 12$$
+
+**Check:** 12 doubled is 24, and 24 + 7 = 31 ✓
+
+Answer: 12

@@ -1,0 +1,26 @@
+Maya = 3L, L + 3L = 96, 4L = 96, L = 24.## Setting Up the Problem
+
+Let Leo's stickers = **L**
+
+Since Maya has 3 times as many stickers as Leo:
+- Maya's stickers = **3L**
+
+## Writing the Equation
+
+Together they have 96 stickers:
+
+$$L + 3L = 96$$
+
+## Solving
+
+$$4L = 96$$
+
+$$L = \frac{96}{4} = 24$$
+
+## Checking
+
+- Leo: 24 stickers
+- Maya: 3 × 24 = 72 stickers
+- Total: 24 + 72 = 96 ✓
+
+Answer: 24

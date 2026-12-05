@@ -1,0 +1,17 @@
+(2x + 7 = 31) → 2x = 24 → x = 12.**Setting up the equation**
+
+Let the number be *n*. "A number doubled plus 7 equals 31" translates to:
+
+2n + 7 = 31
+
+**Solving**
+
+Subtract 7 from both sides:
+2n = 24
+
+Divide both sides by 2:
+n = 12
+
+**Check:** 12 doubled is 24, and 24 + 7 = 31 ✓
+
+Answer: 12

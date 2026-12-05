@@ -1,0 +1,19 @@
+Net fill rate = 12 - 5 = 7 L/min. After 25 minutes: 175 liters.
+
+But wait — is there a trick? "Starting empty" — tank fills at 12, drains at 5. Presumably both happen simultaneously. Net 7 L/min × 25 = 175.
+
+Answer: 175**Setting up the problem:**
+
+- Fill rate: 12 liters per minute
+- Drain rate: 5 liters per minute
+- Both processes happen at the same time, so the net rate is the difference.
+
+**Net rate:**
+12 − 5 = 7 liters per minute
+
+**Total after 25 minutes:**
+7 × 25 = 175 liters
+
+(Since the tank starts empty and the net rate is positive, it never goes negative, so this simple calculation holds for the whole 25 minutes.)
+
+Answer: 175

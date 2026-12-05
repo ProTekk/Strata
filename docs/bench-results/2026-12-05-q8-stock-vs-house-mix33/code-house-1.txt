@@ -1,0 +1,16 @@
+The user wants a Python function is_palindrome that returns True if s reads the same forwards and backwards ignoring case and all non-alphanumeric characters. Return only one python code block.
+
+Let me write it.
+
+def is_palindrome(s):
+    filtered = [ch.lower() for ch in s if ch.isalnum()]
+    return filtered == filtered[::-1]
+
+That's clean. Maybe handle None? Not required. Keep simple.
+
+Return only code block.```python
+def is_palindrome(s):
+    """Return True if s is a palindrome, ignoring case and non-alphanumeric characters."""
+    filtered = [ch.lower() for ch in s if ch.isalnum()]
+    return filtered == filtered[::-1]
+```

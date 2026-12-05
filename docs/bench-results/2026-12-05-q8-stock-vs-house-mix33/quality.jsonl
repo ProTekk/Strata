@@ -1,0 +1,28 @@
+{"arm": "house", "case": "needle262k", "rc": 0, "tail": "262k depth  50%: FOUND  (217,062 prompt tokens, 48 s)\n1 of 1 found"}
+{"arm": "house", "case": "math0", "ok": true, "expected": 97, "got": "97", "completion_tokens": 225, "wall_s": 1.2}
+{"arm": "house", "case": "math1", "ok": true, "expected": 240, "got": "240", "completion_tokens": 91, "wall_s": 0.5}
+{"arm": "house", "case": "math2", "ok": true, "expected": 24, "got": "24", "completion_tokens": 152, "wall_s": 0.8}
+{"arm": "house", "case": "math3", "ok": true, "expected": 875, "got": "875", "completion_tokens": 294, "wall_s": 1.4}
+{"arm": "house", "case": "math4", "ok": true, "expected": 175, "got": "175", "completion_tokens": 206, "wall_s": 1.2}
+{"arm": "house", "case": "math5", "ok": true, "expected": 4, "got": "4", "completion_tokens": 117, "wall_s": 0.7}
+{"arm": "house", "case": "math6", "ok": true, "expected": 12, "got": "12", "completion_tokens": 165, "wall_s": 0.9}
+{"arm": "house", "case": "math7", "ok": true, "expected": 20, "got": "20", "completion_tokens": 162, "wall_s": 0.9}
+{"arm": "house", "case": "code0", "ok": true, "why": "pass", "completion_tokens": 387, "wall_s": 1.7}
+{"arm": "house", "case": "code1", "ok": true, "why": "pass", "completion_tokens": 154, "wall_s": 0.8}
+{"arm": "house", "case": "code2", "ok": true, "why": "pass", "completion_tokens": 97, "wall_s": 0.6}
+{"arm": "house", "case": "code3", "ok": true, "why": "pass", "completion_tokens": 133, "wall_s": 0.8}
+{"arm": "house", "case": "reproduce25k", "lines_verbatim": 60, "of": 60, "tg": 335.2, "completion_tokens": 1971}
+{"arm": "q8", "case": "needle262k", "rc": 0, "tail": "262k depth  50%: FOUND  (217,062 prompt tokens, 49 s)\n1 of 1 found"}
+{"arm": "q8", "case": "math0", "ok": true, "expected": 97, "got": "97", "completion_tokens": 153, "wall_s": 2.0}
+{"arm": "q8", "case": "math1", "ok": true, "expected": 240, "got": "240", "completion_tokens": 91, "wall_s": 0.7}
+{"arm": "q8", "case": "math2", "ok": true, "expected": 24, "got": "24", "completion_tokens": 174, "wall_s": 1.2}
+{"arm": "q8", "case": "math3", "ok": true, "expected": 875, "got": "875", "completion_tokens": 182, "wall_s": 1.2}
+{"arm": "q8", "case": "math4", "ok": true, "expected": 175, "got": "175", "completion_tokens": 255, "wall_s": 1.9}
+{"arm": "q8", "case": "math5", "ok": true, "expected": 4, "got": "4", "completion_tokens": 82, "wall_s": 0.9}
+{"arm": "q8", "case": "math6", "ok": true, "expected": 12, "got": "12", "completion_tokens": 134, "wall_s": 1.6}
+{"arm": "q8", "case": "math7", "ok": true, "expected": 20, "got": "20", "completion_tokens": 190, "wall_s": 1.2}
+{"arm": "q8", "case": "code0", "ok": true, "why": "pass", "completion_tokens": 145, "wall_s": 1.3}
+{"arm": "q8", "case": "code1", "ok": true, "why": "pass", "completion_tokens": 155, "wall_s": 1.2}
+{"arm": "q8", "case": "code2", "ok": true, "why": "pass", "completion_tokens": 111, "wall_s": 0.9}
+{"arm": "q8", "case": "code3", "ok": true, "why": "pass", "completion_tokens": 63, "wall_s": 0.6}
+{"arm": "q8", "case": "reproduce25k", "lines_verbatim": 0, "of": 60, "tg": 277.4, "completion_tokens": 1611}

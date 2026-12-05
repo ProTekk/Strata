@@ -1,0 +1,23 @@
+250 g per 8 cookies = 31.25 g per cookie. 28 cookies × 31.25 = 875 g.
+
+Check: 31.25 × 28 = 875. Yes.## Setting Up the Problem
+
+**Given ratio:** 250 g of flour → 8 cookies
+
+**Find:** flour needed for 28 cookies
+
+## Step 1: Find the flour per cookie
+
+$$\frac{250 \text{ g}}{8 \text{ cookies}} = 31.25 \text{ g per cookie}$$
+
+## Step 2: Scale up to 28 cookies
+
+$$31.25 \text{ g/cookie} \times 28 \text{ cookies} = 875 \text{ g}$$
+
+## Check (using proportions)
+
+$$\frac{250}{8} = \frac{x}{28} \quad\Rightarrow\quad x = \frac{250 \times 28}{8} = \frac{7000}{8} = 875$$
+
+**Sanity check:** 28 cookies is 3.5 times 8 cookies, and 250 × 3.5 = 875 ✓
+
+Answer: 875
