@@ -1,0 +1,13 @@
+Start: 120. Sells 45: 120 - 45 = 75. Sells 38: 75 - 38 = 37. Receives 60: 37 + 60 = 97.## Working through it step by step
+
+**Starting amount:** 120 apples
+
+**Morning sales:** 120 − 45 = 75 apples remaining
+
+**Afternoon sales:** 75 − 38 = 37 apples remaining
+
+**New delivery:** 37 + 60 = 97 apples
+
+So the store now has 97 apples.
+
+Answer: 97

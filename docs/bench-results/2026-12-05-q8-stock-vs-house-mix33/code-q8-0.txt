@@ -1,0 +1,22 @@
+Simple merge function.```python
+def merge_sorted(a, b):
+    """Merge two sorted lists into a single sorted list."""
+    result = []
+    i = j = 0
+    len_a, len_b = len(a), len(b)
+
+    while i < len_a and j < len_b:
+        if b[j] < a[i]:
+            result.append(b[j])
+            j += 1
+        else:
+            result.append(a[i])
+            i += 1
+
+    if i < len_a:
+        result.extend(a[i:])
+    if j < len_b:
+        result.extend(b[j:])
+
+    return result
+```

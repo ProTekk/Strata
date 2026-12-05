@@ -1,0 +1,7 @@
+Speed = 90/1.5 = 60 km/h. In 4 hours: 240 km.**Step 1 — Find the speed:**
+90 km ÷ 1.5 hours = 60 km/h
+
+**Step 2 — Apply that speed for 4 hours:**
+60 km/h × 4 h = 240 km
+
+Answer: 240

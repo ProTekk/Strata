@@ -1,0 +1,13 @@
+32 * 3/8 = 12 wear glasses. Not wearing = 32 - 12 = 20.**Step 1: Find how many wear glasses.**
+
+Three eighths of the class wears glasses:
+
+32 × 3/8 = (32 ÷ 8) × 3 = 4 × 3 = 12 students wear glasses.
+
+**Step 2: Find how many do NOT wear glasses.**
+
+32 − 12 = 20 students do not wear glasses.
+
+(Check: 20/32 = 5/8, and 3/8 + 5/8 = 8/8 = the whole class. ✓)
+
+Answer: 20

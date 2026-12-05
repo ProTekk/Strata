@@ -1,0 +1,19 @@
+Start: 120. Sells 45: 120-45=75. Sells 38: 75-38=37. Receives 60: 37+60=97.## Working Through the Problem
+
+**Starting amount:** 120 apples
+
+**Step 1 — Morning sales:**
+The store sells 45 apples.
+120 − 45 = 75 apples remaining
+
+**Step 2 — Afternoon sales:**
+The store sells 38 more apples.
+75 − 38 = 37 apples remaining
+
+**Step 3 — New delivery:**
+The store receives 60 apples.
+37 + 60 = 97 apples
+
+**Verification:** Total sold = 45 + 38 = 83. Total available = 120 + 60 = 180. Then 180 − 83 = 97. ✓
+
+Answer: 97

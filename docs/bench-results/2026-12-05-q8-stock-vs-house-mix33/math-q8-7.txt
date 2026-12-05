@@ -1,0 +1,17 @@
+32 × 3/8 = 12 wear glasses. Not wearing: 32 - 12 = 20.## Working through it
+
+**Step 1: Find how many students wear glasses.**
+
+Three eighths of the class wears glasses:
+
+$$\frac{3}{8} \times 32 = \frac{3 \times 32}{8} = \frac{96}{8} = 12$$
+
+So 12 students wear glasses.
+
+**Step 2: Find how many do NOT wear glasses.**
+
+$$32 - 12 = 20$$
+
+**Check:** The fraction not wearing glasses is $1 - \frac{3}{8} = \frac{5}{8}$, and $\frac{5}{8} \times 32 = 20$. ✓
+
+Answer: 20
