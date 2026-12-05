@@ -1,0 +1,68 @@
+{
+ "exe": "/home/jacob/strata-0226-tq/build/strata",
+ "cwd": "/home/jacob/strata-0226-tq",
+ "tokenizer": "/home/jacob/Strata-data/packs/qwen4-orca-trunk40/tokenizer",
+ "model_name": "hq-s2new",
+ "reasoning_close_retry": true,
+ "log": "/home/jacob/strata-0226-tq/docs/bench-results/2026-12-05-upstream-0228-tq-rebase/server-s2new.log",
+ "lib_dirs": [
+  "/usr/local/cuda/bin",
+  "/usr/local/cuda/lib64"
+ ],
+ "port": 8091,
+ "gpu": 0,
+ "gpus_asked": true,
+ "sampling": {
+  "temperature": 1,
+  "top_p": 0.95,
+  "top_k": 20,
+  "min_p": 0
+ },
+ "vram_elastic": false,
+ "env": {
+  "STRATA_ENGINE_NICE": "0"
+ },
+ "args": [
+  "--pack",
+  "/home/jacob/Strata-data/packs/qwen4-orca-trunk40",
+  "--native",
+  "/home/jacob/models/qwen4-abli/orca-mix33/orca-trunk40.gguf",
+  "--ple-gguf",
+  "/home/jacob/models/qwen4-abli/engram-q8/engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file",
+  "--ple-io",
+  "ram",
+  "--kv",
+  "turbo4",
+  "--kv-resident",
+  "32768",
+  "--max-context",
+  "1048576",
+  "--vram-reserve-mib",
+  "391",
+  "--expert-profile",
+  "/home/jacob/strata-0226-tq/terminal/data/expert-profile-qwen4.bin",
+  "--expert-cache",
+  "auto",
+  "--mtp",
+  "/home/jacob/Strata-data/mtp/orca-rt-q4_0-dvocab",
+  "--mtp-hnorm",
+  "stream",
+  "--mtp-q4",
+  "all",
+  "--spec",
+  "2",
+  "--spec-min-p",
+  "0.35",
+  "--prefill",
+  "auto"
+ ],
+ "open_browser": false,
+ "vision": {
+  "exe": "/home/jacob/strata-0226-tq/build-vision-gpu/bin/strata-vision",
+  "mmproj": "/home/jacob/Strata-data/models/mmproj-Qwen4-35B-A3B-F16.gguf",
+  "model": "/home/jacob/models/qwen4-abli/orca-mix33/orca-trunk40.gguf",
+  "gpu": true,
+  "max_tokens": 1024,
+  "elastic": false
+ }
+}
