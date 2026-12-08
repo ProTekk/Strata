@@ -28,7 +28,34 @@ FILLERS = {
 }
 
 
+def evict_model_cache():
+    """posix_fadvise(DONTNEED) the big model/pack files so boot pinning starts from free RAM,
+    not under page-cache pressure (systemd-oomd killed int8@1M boots twice at the expert-load
+    stage). Uniform across arms: every boot re-reads from NVMe (cold-cache, fair)."""
+    import ctypes
+    libc = ctypes.CDLL("libc.so.6", use_errno=True)
+    roots = ["/home/jacob/models/qwen4-abli", "/home/jacob/Strata-data/packs/qwen4-orca-trunk40",
+             "/home/jacob/Strata-data/mtp/orca-rt-q4_0-dvocab"]
+    n = 0
+    for root in roots:
+        for dirpath, _, files in os.walk(root):
+            for f in files:
+                p = os.path.join(dirpath, f)
+                try:
+                    sz = os.path.getsize(p)
+                    if sz < 100 << 20:
+                        continue
+                    fd = os.open(p, os.O_RDONLY)
+                    libc.posix_fadvise(fd, 0, 0, 4)  # POSIX_FADV_DONTNEED, whole file
+                    os.close(fd)
+                    n += 1
+                except OSError:
+                    pass
+    return n
+
+
 def boot(name, exe, over, env, tag):
+    evict_model_cache()
     cfg = json.load(open(HOUSE_CFG))
     cfg["exe"] = exe
     cfg["cwd"] = TREE
@@ -40,9 +67,12 @@ def boot(name, exe, over, env, tag):
     for flag, val in over.items():
         key = f"--{flag}"
         if key in args:
-            args[args.index(key) + 1] = val
+            if val == "":
+                pass  # boolean flag already present
+            else:
+                args[args.index(key) + 1] = val
         else:
-            args += [key, val]
+            args += [key] if val == "" else [key, val]
     p = f"{R}/cfg-pp-{name}-{tag}.json"
     json.dump(cfg, open(p, "w"), indent=1)
     proc = subprocess.Popen([VENV, "terminal/serve/server.py", "--engine", "strata",
@@ -51,7 +81,7 @@ def boot(name, exe, over, env, tag):
                             stdout=open(f"{R}/console-pp-{name}-{tag}.log", "w"),
                             stderr=subprocess.STDOUT)
     t0 = time.time()
-    while time.time() - t0 < 300:
+    while time.time() - t0 < 600:
         try:
             with urllib.request.urlopen(BASE + "/health", timeout=5) as r:
                 if json.loads(r.read()).get("loaded"):

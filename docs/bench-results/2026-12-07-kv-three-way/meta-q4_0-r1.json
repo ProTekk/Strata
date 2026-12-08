@@ -1,0 +1,4 @@
+{
+ "arena": "strata generate: KV streaming: 32768 of 1048576 cells per QSA layer in VRAM, the K/V in 5.63 GiB of pinned RAM",
+ "fill": "strata generate: expert cache 9546 slots, 15.85 GiB of VRAM; policy is"
+}
