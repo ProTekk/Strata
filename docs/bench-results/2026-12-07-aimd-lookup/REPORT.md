@@ -111,6 +111,44 @@ continues only behind a go/no-go probe: warm 64-token expert-major pass ≤ 25-3
 3. Next-session probe: STRATA_PREFILL_TIMING=1 on warm 64/128-token chunks → identify the
    ~130 ms fixed cost → go/no-go on the expert-major wide-verify kernel port.
 
+## ADOPTED (12/07 ~23:10, Jacob: "House is going to be this port if all goes well")
+
+All gates green → house switched to the port:
+- **Parity ctest 6/6** on build-aimd16 (kv_turbo, qsa_prompt_attn, qsa_merge_daily ×2, rope, window_limits).
+- **PP regression: NONE** (2 alternating rounds, house vs port): pp2048-cold 0.966 (boot-noise
+  band), pp2048-warm 1.004, pp8192 1.004, pp32768 1.000, pp60037 1.002, large-edit 1.012,
+  board-edit 0.986. Deep PP unchanged — Jacob's no-backslide requirement verified.
+- **tg +10.5%** on sustained edit, 2-round alternating means: house 395.9/397.1 → port
+  438.6/437.8. **Greedy output BYTE-IDENTICAL** (5526 chars, full-text diff empty).
+  CORRECTION: the earlier "+19%/+24.7%" headlines were vs a single slow house boot (350.3);
+  the disciplined 2-round baseline is ~396. Port absolute tg (437-438) was stable across
+  every session; house l12 boots vary 350-397. Honest claim: **+10.5%**, not +24.7%.
+- **Needles: 64k / 262k / 1M all recall PASS** on the port (262k pp 4461 tg 165.4;
+  1M pp 2620 tg 113.5 TTFT 370s — house parity).
+- Live probes post-swap: text correct (0.26s), vision reads the probe PNG exactly
+  ("HELLO 1728 / PROBE 1M R0") — serve tree self-contained.
+
+House now: tree ~/strata-aimd (branch aimd-lookup), exe build-aimd16/strata
+(STRATA_WINDOW_MAX_T=16), config + run script relocated (untracked, house convention),
+--lookup-max-t 16, env STRATA_LOOKUP_RAMP=1 + STRATA_ENGINE_NICE=0, model_name unchanged
+(qwen4-orca-1m-gpu), 9555 slots (−1 vs 9556: the 16-row window graphs), engine 0.1.75.0,
+screen strata, systemd unit strata-house. ROLLBACK: ~/strata-0226-tq untouched
+(run-qwen4-orca-1m-gpu.sh there boots the old house as-was).
+
+## Go/no-go probe result (STRATA_PREFILL_TIMING, warm small chunks, house binary)
+
+The ~130ms "fixed overhead" is **GPU-side, not host**: host chunk setup/wait/PLE ≈ 0-3ms.
+GPU timeline: 123 tok → 94ms (gemm gate/up 45ms = 48%, indexer gemms 12ms); 279 → 116ms
+(gate/up 56ms); 1019 → 246ms (94ms); 2043 → 392ms (125ms + qsa attn 40 + gdn 50).
+Small-chunk MoE gemm is weight-read + small-M bound (~0.37 ms/tok at 123 vs 0.061 at 2043).
+**Naive "wide verify = mini-prefill" reuse: NO-GO** (a 64-row verify would pay ~60-90ms →
+~450-600 tg ceiling, barely above the adopted 438). The kernel project that reaches q4f's
+950-1050 needs the expert-major INT8-TC work-tile verify path (weights read once per round,
+TC compute, megagraph) — q4f demonstrated 38.9ms@T64 / 73.7ms@T128 on this GPU with a
+LARGER expert slab. Scoped for the next session: new wide-verify kernel reusing strata's
+s8tc/MQQ dequant + the existing verify/commit GDN split (n_keep from device, graph-capturable),
+gated by the same battery + PP regression + needles.
+
 ## Adoption recommendation (Jacob's call)
 
 - **Now, free:** house config `--lookup-max-t 16` (+19% sustained edit, short edits +8%,
