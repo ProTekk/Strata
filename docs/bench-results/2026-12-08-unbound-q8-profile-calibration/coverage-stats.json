@@ -1,0 +1,26 @@
+{
+ "trace_files": 45,
+ "trace_records": 5039680,
+ "distinct_pairs_routed": 10210,
+ "slots": [
+  4961
+ ],
+ "profiles": {
+  "neutral": {
+   "path": "/home/jacob/strata-0226-tq/terminal/data/expert-profile-qwen4.bin",
+   "ranked_pairs": 10240,
+   "coverage_by_slots": {
+    "4961": 0.4709
+   },
+   "top100_mass_fraction": 0.0483
+  },
+  "calibrated": {
+   "path": "/home/jacob/Strata-data/profiles/expert-profile-qwen4-unbound.bin",
+   "ranked_pairs": 10240,
+   "coverage_by_slots": {
+    "4961": 0.7969
+   },
+   "top100_mass_fraction": 0.0483
+  }
+ }
+}

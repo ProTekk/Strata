@@ -1,0 +1,25 @@
+strata generate: STRATA_VERIFY_DEVICE_HITS=1 -> pcie_frac 0.00 (on-device VRAM hit planning; pass --pcie-frac or STRATA_VERIFY_DEVICE_HITS=0 to override)
+strata generate: --ple-io ram chosen by the residency policy (the table is 20.3 GiB, the expert arena still to fill 24.0 GiB and 57.6 GiB of RAM is available; STRATA_PLE_AUTO_RAM=0 keeps the direct reads, --ple-io direct forces them)
+strata generate: profile /home/jacob/Strata-data/profiles/expert-profile-qwen4-unbound.bin: 10240 ranked pairs, built for 10240 slots
+strata prefill: warmed the BF16 and FP16 GEMM libraries on GPU 0 in 653 ms (STRATA_PREFILL_WARM=0 skips)
+strata generate: expert cache auto: 16.08 GiB free, 391 MiB reserved (+7 MiB for the draft head, +256 MiB for what is allocated after the cache) -> 4960 slots
+strata generate: expert cache 4960 slots, 15.44 GiB of VRAM; policy is
+strata generate: the profile fill asks for 256 pairs ahead (STRATA_FILL_AHEAD)
+strata generate: pre-filled 4960 of 4960 slots from the profile in 5.0 s (3286 MB/s); slot 0 verified
+strata generate: R4 hit path ON - resident experts are computed on the GPU
+strata generate: token graph hit path: 4960 resident experts, decided on the device
+prefill: CPU share rule: the card's link reads 26.9 GB/s and 5280 of 10240 experts are not on it (17.6 GB, a stream floor of 657 ms), 15 pool workers: chunks up to 3072 tokens take the share, experts of up to 8 tokens go to the CPU. STRATA_PREFILL_CPU_SHARE_AUTO=0 keeps 3,072 and 8; STRATA_PREFILL_CPU_SHARE_MAX / _NT set them by hand.
+prefill: the CPU share is ON by default for prompt chunks up to 3072 tokens (the idle CPU takes some of the experts the GPU would stream; answers can differ slightly from 0.1.40.3, mean KL ~0.004 below 1024 tokens, ~0.011 at 1-3K). STRATA_PREFILL_CPU_SHARE=0 turns it off, STRATA_PREFILL_CPU_SHARE_MAX=1024 keeps the old limit.
+FileExpertSource: the prompt path's lend region: 2588 of its 2588 slots keep their experts in RAM too (8.06 GiB of the budget's remaining 27.56 GiB)
+FileExpertSource: 2588 of the prompt path's 2588 lendable slots keep their experts in RAM too
+strata generate: #4870 mid-coverage expert cache (4960 of 10240 slots, 48.4%): adaptive defaults every 4 -> 2, swaps 96 -> 192, decay 0.70 -> 0.92
+strata: prefill plan: chunk 32768, ring 96 kept: file set 0.3 GiB fits the page cache 26.2 GiB -> about 0.0 GB read from the drive per 32768-token prompt (1 chunks)
+strata: prefill plan inputs: 31.9 GiB experts, 15.4 GiB in the GPU caches, 24.5 GiB RAM copy (2588 lend slots kept), file tier 0.0 GiB; 26.2 GiB available for the page cache; PCIe 26.9 GB/s; drive 2.50 GB/s (nvme0n1 is NVMe); a 32768-token prompt
+strata serve: the prompt path borrows 2588 CUDA0 cache slots (8.06 GiB)
+strata serve: STRATA_VERIFY_DEVICE_HITS=1: planning VRAM expert hits on-device (--pcie-frac 0: no plan/PCIe flag waits)
+strata serve: after the expert cache was written 655 MiB were free; 240 MiB were taken since (priced: 7 MiB of draft head and buffers + 256 MiB for the rest), 233 MiB of it for the rest
+strata serve: prompt 36 tokens = 0 reused + 36 read in 161 ms (223.5 tok/s), 339 generated in 2207 ms (153.6 tok/s), drafts accepted 204 of 357, 1 checkpoints
+strata serve: decode expert cache hit rate: 94.4% (148694 hits / 157440 lookups)
+strata serve: expert tiers: GPU 148694 hits this request; since the start RAM 13381 blobs, files 0 blobs 16581.3 MB read (the GGUF in place)
+strata serve: KV streaming: 99.63% of 256730 block reads hit VRAM, 3.8 MiB read from RAM
+strata serve: suffix drafts: 4 windows, 5 of 11 drafts accepted
