@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import struct
 import subprocess
 import sys
 import tempfile
@@ -47,6 +48,21 @@ class MixProfile(unittest.TestCase):
             self.assertEqual(MP.read_profile(out, NE)[:2], [(1, 2), (1, 0)])
             run([f"{a}:3", f"{b}:1", "--out", str(out), "--n-expert", str(NE)])
             self.assertEqual(MP.read_profile(out, NE)[:2], [(1, 0), (1, 2)])
+
+    def test_qwen4_40x256_shape(self):
+        # q4_lite geometry: the engine loader refuses any profile that is not
+        # 40x256 with every pair ranked (qwen4-port gate 6).
+        with tempfile.TemporaryDirectory() as d:
+            t, out = Path(d, "t"), Path(d, "p.bin")
+            write_trace(t, [(39, [255] * 8), (0, [7] * 2)])
+            run([str(t), "--out", str(out), "--n-expert", "256", "--n-layer", "40"])
+            blob = out.read_bytes()
+            ver, nl, ne, want, n = struct.unpack_from("<5I", blob, 4)
+            self.assertEqual((ver, nl, ne, n), (1, 40, 256, 40 * 256))
+            ranked = [struct.unpack_from("<HH", blob, 24 + 4 * i) for i in range(n)]
+            self.assertEqual(ranked[:2], [(39, 255), (0, 7)])  # the trace pairs rank first
+            self.assertEqual(len(set(ranked)), n)               # every pair, exactly once
+            self.assertTrue(all(0 <= l < 40 and 0 <= e < 256 for l, e in ranked))
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ trace is first turned into a distribution (its counts / its total) and multiplie
 weighted sum.  Weights are per trace, so a kind of text with more traces counts more - give a group of N traces the
 weight 1/N each to make the group count once.
 
-    python tools/make_profile_mix.py TRACE[:WEIGHT] [TRACE[:WEIGHT] ...] [--out PATH] [--n-expert 512]
+    python tools/make_profile_mix.py TRACE[:WEIGHT] [TRACE[:WEIGHT] ...] [--out PATH] [--n-expert 512] [--n-layer 48]
 
 A trace is a `--dump-routing` file, or a `STRATA_USAGE_DUMP` file of the SYCL engine (same record format).  The output
 is a profile for `--expert-profile`; the pairs no trace uses are appended in make_profile.py's fill order.
@@ -29,7 +29,12 @@ def main():
     ap.add_argument("traces", nargs="+", help="TRACE or TRACE:WEIGHT")
     ap.add_argument("--out", required=True)
     ap.add_argument("--n-expert", type=int, default=mp.N_EXPERT)
+    ap.add_argument("--n-layer", type=int, default=mp.N_LAYER,
+                    help="routing layers in the traces and the profile (default 48; q4_lite Qwen4 is 40)")
     a = ap.parse_args()
+    if a.n_layer <= 0:
+        ap.error("--n-layer must be positive")
+    mp.N_LAYER = a.n_layer  # read_trace's layer filter, the fill, and write_profile all read this global
     ne = a.n_expert
     score = defaultdict(float)
     for spec in a.traces:
