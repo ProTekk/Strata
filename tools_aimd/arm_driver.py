@@ -24,6 +24,13 @@ ARMS2 = [
     ("ctrl-s4-l16", "/home/jacob/strata-aimd/build-aimd/strata", {"spec": "4", "lookup-max-t": "16"}, {}),
     ("ramp-s4-l16", "/home/jacob/strata-aimd/build-aimd/strata", {"spec": "4", "lookup-max-t": "16"}, {"STRATA_LOOKUP_RAMP": "1"}),
 ]
+ARMS3 = [
+    ("ctrl8-l16",  "/home/jacob/strata-0226-tq/build/strata", {"spec": "4", "lookup-max-t": "16"}, {}),
+    ("w16-l16",    "/home/jacob/strata-aimd/build-aimd16/strata", {"spec": "4", "lookup-max-t": "16"}, {}),
+    ("w16-l16-ramp", "/home/jacob/strata-aimd/build-aimd16/strata", {"spec": "4", "lookup-max-t": "16"}, {"STRATA_LOOKUP_RAMP": "1"}),
+    ("costs8",     "/home/jacob/strata-0226-tq/build/strata", {"spec": "4", "lookup-max-t": "16"}, {"STRATA_SPEC_COST": "1"}),
+    ("prof16",     "/home/jacob/strata-aimd/build-aimd16/strata", {"spec": "4", "lookup-max-t": "16"}, {"STRATA_LOOKUP_RAMP": "1", "STRATA_VERIFY_PROFILE": "1"}),
+]
 
 
 def make_cfg(name, exe, over, env=None):
@@ -116,10 +123,11 @@ def run_arm(name, exe, over, env=None, needle=False):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    phase2 = "phase2" in args
-    only = [a for a in args if a != "phase2"] or None
-    for name, exe, over, env in (ARMS2 if phase2 else ARMS):
+    phase = "phase3" if "phase3" in args else ("phase2" if "phase2" in args else "phase1")
+    only = [a for a in args if not a.startswith("phase")] or None
+    arms = {"phase1": ARMS, "phase2": ARMS2, "phase3": ARMS3}[phase]
+    for name, exe, over, env in arms:
         if only and name not in only:
             continue
-        run_arm(name, exe, over, env, needle=phase2)
-    print("PHASE2 DONE" if phase2 else "PHASE1 DONE", flush=True)
+        run_arm(name, exe, over, env, needle=(phase != "phase1"))
+    print(f"{phase.upper()} DONE", flush=True)

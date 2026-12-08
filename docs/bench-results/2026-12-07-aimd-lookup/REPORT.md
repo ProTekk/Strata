@@ -65,6 +65,52 @@ q4f @T≤128: ~40 verifies, accept 37 avg, T=64 verify 38.9 ms / T=128 73.7 ms (
 5. Gates: kernel parity ctest, temp-0 battery, needles 262k/1M, KL panel, 6-boot alternating
    A/B, live-traffic check. Target 600-1000 tg on copy-heavy edits (1.5-2.4× over 413).
 
+## Phase 3 — wide-T sprint session 1 (22:37-23:25): the grouping A/B + the wall
+
+Zero-code experiment: `-DSTRATA_WINDOW_MAX_T=16` build (build-aimd16, supported CMake option;
+house CUDA auto = 8-row, so lookup-16 runs as TWO pipelined groups of 8 with CPU-expert
+overlap; the 16-build runs it as ONE group of 16). Same battery, + needle-64k each arm:
+
+| arm | large-edit tg | drafts | needle pp / tg |
+|---|---:|---:|---:|
+| ctrl8-l16 (house bin, 2×8 groups) | 414.7 | 1344/1424 | 5173 / 199.0 |
+| w16-l16 (1×16 group) | 431.1 | 1345/1460 | 5180 / 196.8 |
+| **w16-l16-ramp** | **436.9** | 1344/1438 | 5178 / 188.2 |
+| costs8 (STRATA_SPEC_COST=1) | 425.2 | 1347/1395 | 5177 / 170.0 |
+| prof16 (ramp + VERIFY_PROFILE) | 427.6 | 1348/1413 | 5182 / 174.3 |
+
+**Finding 1 — grouping overhead is small (+4%), so per-token verify cost is ~flat in T.**
+The 2-group CPU/GPU overlap pipeline already hides most split cost. Round cost ≈ T·c + fixed
+with c ≈ 2.0-2.2 ms/token (26 ms/round at ~10.4 drafts).
+
+**Finding 2 — flat cost kills naive wide windows.** Verbatim runs on the rename edit are
+~40 tokens; acceptance saturates there. Projection: T=32 → ~25-30 acc / ~68 ms ≈ 400 tg;
+T=64 → ~40 acc / ~135 ms ≈ 300 tg; T=128 → ~40 acc / ~260 ms ≈ 155 tg. All BELOW the 437
+already banked at T≤16. Wider windows also touch more experts per round (T×8 draws/layer):
+the 99.7% decode hit rate degrades toward prefill-level coverage → CPU/PCIe waits grow.
+q4f's 1050 comes from per-token cost FALLING with T (1.24→0.58 ms/token, T8→128): expert-major
+INT8-TC work-tiles + one megagraph + 100% VRAM experts. That kernel architecture — not the
+window width — is the remaining 2.4×.
+
+**Finding 3 — "wide verify = mini-prefill" is not free either.** Prefill is expert-major at
+~0.2 ms/token for big chunks, but warm small-chunk prefill carries ~130 ms fixed overhead
+(pp284 warm = 1470 t/s → 193 ms vs ~57 ms compute; pp1581 = 3700 → 427 ms ≈ 316 + 110).
+A 64-token verify chunk paying that → ~300 tg. The fixed overhead must be identified and
+removed first (STRATA_PREFILL_TIMING=1 phase breakdown is task 1 of the next session).
+
+**Sprint verdict (session 1):** the width lever is exhausted at 16 on the current verify
+architecture. Banked, verified gains: lookup-16 (+19%), 16-row build (+4%), ramp (+1.4%) —
+stacked **+24.7%** vs same-session house baseline (436.9 vs 350.3). The kernel project
+continues only behind a go/no-go probe: warm 64-token expert-major pass ≤ 25-30 ms
+(ceiling ≥ 1300 tg) → GO; else close and adopt the +24.7%.
+
+**Adoption candidates (Jacob's call):**
+1. NOW, one line: house config `--lookup-max-t 16` (+19%, needle-64k clean, reversible).
+2. AFTER standard gates (parity ctest, needles 262k/1M, KL, 6-boot, live traffic):
+   house build → STRATA_WINDOW_MAX_T=16 (build-aimd16 binary banked) + STRATA_LOOKUP_RAMP=1.
+3. Next-session probe: STRATA_PREFILL_TIMING=1 on warm 64/128-token chunks → identify the
+   ~130 ms fixed cost → go/no-go on the expert-major wide-verify kernel port.
+
 ## Adoption recommendation (Jacob's call)
 
 - **Now, free:** house config `--lookup-max-t 16` (+19% sustained edit, short edits +8%,
