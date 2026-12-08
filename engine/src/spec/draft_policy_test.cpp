@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -996,6 +997,33 @@ int main() {
         check(held.table_held() && held.calibrating() && !held.fixed(), "learn (b): a table without marks is still held back (the passive path is unchanged)");
         std::error_code ec;
         fs::remove_all(dir, ec);
+    }
+    {
+        // STRATA_LOOKUP_RAMP (aimd-lookup branch): verbatim fast ramp + AIMD back-off.
+        setenv("STRATA_LOOKUP_RAMP", "1", 1);
+        DraftPolicy r(16);
+        const DraftPolicy::Pick a = r.choose(4, 15, 12);
+        check(a.lookup && a.t == 16, "ramp: a long verbatim match takes the widest window at once");
+        r.observe(true, 16, 15, 12, cost(16));                    // full accept
+        check(r.choose(4, 15, 12).t == 16, "ramp: full accept keeps the wide window");
+        r.observe(true, 16, 3, 12, cost(16));                     // under-half accept
+        const DraftPolicy::Pick b = r.choose(4, 15, 12);
+        check(b.lookup && b.t == 8, "ramp: a bad round halves the window (floor 8)");
+        r.observe(true, 8, 7, 12, cost(8));                       // full accept at 8
+        check(r.choose(4, 15, 12).t == 16, "ramp: full accept restores the wide window");
+        check(r.choose(4, 3, 12).t <= 4, "ramp: a short proposal never overreaches");
+        unsetenv("STRATA_LOOKUP_RAMP");
+        DraftPolicy off(16);
+        setenv("STRATA_LOOKUP_RAMP", "1", 1);
+        DraftPolicy on(16);
+        unsetenv("STRATA_LOOKUP_RAMP");
+        for (int i = 0; i < 30; ++i) {
+            off.observe(false, 4, 2, 0, cost(4));
+            on.observe(false, 4, 2, 0, cost(4));
+        }
+        const DraftPolicy::Pick po = off.choose(4, 15, 3), pn = on.choose(4, 15, 3);
+        check(po.lookup == pn.lookup && po.t == pn.t, "ramp: short matches decide exactly as the cost policy");
+        check(off.choose(4, 0, 0).t == on.choose(4, 0, 0).t, "ramp: no proposal unchanged");
     }
     std::printf(g_fail ? "FAIL\n" : "PASS\n");
     return g_fail ? 1 : 0;

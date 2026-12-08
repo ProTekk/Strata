@@ -1,0 +1,4 @@
+{
+ "windows": "strata serve: --lookup-max-t 16: MTP windows up to 16 tokens, window sizes 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16",
+ "fill": "strata generate: expert cache 9556 slots, 15.86 GiB of VRAM; policy is"
+}

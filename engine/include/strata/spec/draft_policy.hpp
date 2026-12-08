@@ -354,6 +354,15 @@ private:
     uint64_t sizes_ = ~0ull;
     uint64_t sizes_hi_ = ~0ull;                               // allowed window sizes (bit t)
     detail::HeapBox<std::array<std::array<double, kMaxT + 1>, kCtxBuckets>> cost_{}, cost_n_{};   // round ms by context bucket and window size
+    // STRATA_LOOKUP_RAMP=1 (aimd-lookup branch: port of qwen4_fast's AIMD adaptive window).
+    // On a long verbatim match the geometric acceptance model underprices wide windows: a copy
+    // run accepts ~1.0 up to a hard break (a rename site), then 0 — not q^k. Ride the widest
+    // allowed window when both the match context and the proposal are long; back off AIMD-style
+    // on the round outcome (full accept restores/doubles, under-half accept halves, floor 8).
+    // Off by default: zero behavior change, the cost-aware policy decides exactly as before.
+    static constexpr int kRampMatch = 8;
+    bool ramp_on_ = false;
+    mutable int ramp_win_ = 0;   // 0 = unrestricted (the cap); the AIMD state
     int bk_ = 0;                                           // the current context bucket
     std::array<double, kMaxT + 1> mtp_tok_{}, mtp_n_{};    // tokens committed by MTP windows of that size
     std::array<double, kBuckets> ok_{}, bad_{};            // lookup drafts accepted / windows cut short, decayed

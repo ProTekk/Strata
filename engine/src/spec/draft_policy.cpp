@@ -453,6 +453,8 @@ void mark_learned_real(CostFile& cf) {
 
 DraftPolicy::DraftPolicy(int max_t, double margin)
     : max_t_(std::clamp(max_t, 1, kMaxT)), margin_(margin) {
+    const char* re = std::getenv("STRATA_LOOKUP_RAMP");
+    ramp_on_ = re && re[0] == '1';
     const FixedEnv& f = fixed_env();
     if (f.on)
         for (int k = 0; k < kCtxBuckets; ++k) set_fixed_costs(f.n > 0 ? f.ms : nullptr, f.n, k);
@@ -598,6 +600,16 @@ DraftPolicy::Pick DraftPolicy::choose(int t_mtp, int lookup_k, int match, int pa
             return p;
         }
     }
+    if (ramp_on_ && pad_cap == 0 && match >= kRampMatch && lookup_k >= kRampMatch) {
+        // verbatim fast ramp: the widest allowed window the proposal can fill (AIMD-capped)
+        int t = fit(std::min(lookup_k + 1, max_t_));
+        if (ramp_win_ > 0) t = fit(std::min(t, ramp_win_));
+        if (t >= 2 && allowed(t)) {
+            p.lookup = true;
+            p.t = t;
+            return p;
+        }
+    }
     const double base = mtp_tokens(p.t) / cost_ms(p.t);
     const double q = lookup_rate(match);
     double e = 1.0, qi = 1.0, best = 0.0;
@@ -700,6 +712,11 @@ void DraftPolicy::observe(bool lookup, int t, int accepted, int match, double ro
         const int b = bucket(match);
         ok_[b] = kDecay * ok_[b] + accepted;
         bad_[b] = kDecay * bad_[b] + (accepted < t - 1 ? 1.0 : 0.0);
+        if (ramp_on_) {
+            const int drafts = t - 1;
+            if (accepted >= drafts) ramp_win_ = std::min(max_t_, std::max(ramp_win_, t) * 2);
+            else if (accepted * 2 < drafts) ramp_win_ = std::max(kRampMatch, (ramp_win_ > 0 ? ramp_win_ : max_t_) / 2);
+        }
     } else {
         const double got = accepted + 1.0;
         mtp_tok_[t] = mtp_n_[t] > 0 ? (1.0 - kTokAlpha) * mtp_tok_[t] + kTokAlpha * got : got;
@@ -936,6 +953,11 @@ void DraftPolicy::observe_committed(bool lookup, int t, int accepted, int match)
         const int b = bucket(match);
         ok_[b] = kDecay * ok_[b] + accepted;
         bad_[b] = kDecay * bad_[b] + (accepted < t - 1 ? 1.0 : 0.0);
+        if (ramp_on_) {
+            const int drafts = t - 1;
+            if (accepted >= drafts) ramp_win_ = std::min(max_t_, std::max(ramp_win_, t) * 2);
+            else if (accepted * 2 < drafts) ramp_win_ = std::max(kRampMatch, (ramp_win_ > 0 ? ramp_win_ : max_t_) / 2);
+        }
     } else {
         const double got = accepted + 1.0;
         mtp_tok_[t] = mtp_n_[t] > 0 ? (1.0 - kTokAlpha) * mtp_tok_[t] + kTokAlpha * got : got;
