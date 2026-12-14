@@ -626,14 +626,20 @@ bool expert_layout_load(const std::string& pack_dir, int64_t n_layers, int64_t n
         }
 #endif
         std::istringstream ss(line);
-        long long l = -1, gt = -1, dt = -1;
+        long long l = -1, gt = -1, ut = -1, dt = -1;
         unsigned long long off = 0, blob = 0, go = 0, uo = 0, dox = 0;
-        if (!(ss >> l >> gt >> dt >> off >> blob) || l < 0 || l >= n_layers) {
+        // v6 adds the up projection's own type after the gate's: a mixed layer's rows decode gate-as-gt,
+        // up-as-ut (a v3-v5 line carries one type for both, so ut falls back to gt).
+        const bool v6 = L.version >= 6;
+        // >> consumes a column whichever variable the ternary names: a v3-v5 line has no up_type column,
+        // so reading one unconditionally shifted d_type into the offset (and layer 0's offset is 0 = F32,
+        // which is where "the quant layer has no dot product for type 0" came from). Read ut only on v6.
+        if (!(ss >> l >> gt) || (v6 && !(ss >> ut)) || !(ss >> dt >> off >> blob) || l < 0 || l >= n_layers) {
             err = "native_experts.txt: a malformed line: " + line;
             return false;
         }
         NativeFmt f;
-        if (!native_fmt((int) gt, (int) dt, H, FF, f, err)) return false;
+        if (!native_fmt((int) gt, v6 ? (int) ut : (int) gt, (int) dt, H, FF, f, err)) return false;
         if (f.bytes != blob) {
             err = "native_experts.txt: layer " + std::to_string(l) + " blob is " + std::to_string(blob) +
                   " B but its formats make " + std::to_string(f.bytes);

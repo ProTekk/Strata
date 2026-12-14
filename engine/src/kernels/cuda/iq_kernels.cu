@@ -1044,6 +1044,9 @@ STRATA_TQP_FMT(149)
 #endif
 // Q5_K / Q6_K downs: Qwen3.6-35B-A3B (FF 512, whole 256-blocks per row); Flash-Next's FF 640 never selects them
 // Q4_K / IQ3_XXS / IQ3_S / Q3_K / Q2_K as well: Unsloth UD-* and heretic down experts
+// IQ2_S down: Ora's allocation quant assigns it per layer (Qwen4-35B-A3B-Ora-3.5bpw, FF 512)
+// IQ2_XXS / IQ2_XS downs: GSQ-RCO's RCO allocation assigns them per layer (ISTA Qwen4-35B-A3B builds,
+// e.g. IQ3_XXS layer 1 down IQ2_XXS / layer 2 down IQ2_XS); ported from alesha-pro/Strata wave4 85ad041e1
 #ifdef STRATA_Q6K_EXPERTS
 #define STRATA_D_FMTS(X) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(7) X(6) X(10) X(11) X(12) X(2) X(3) X(8) X(13) X(14) X(40) X(144) X(146) X(147) X(148) X(149)
 #else
@@ -2520,18 +2523,26 @@ constexpr int GRP_NC = 4;
 
 // SUB64: the 16-lane rows also for 64 calls a row (n_embd 2048, the IQ gate/up types; launch_gu sets it where
 // iq_sub64_gu holds, with the 16-row grid of native_expert_grouped's gu_sub16_rows).
-template<int TG, bool STAGE_GRID = kStageIqGrid<TG>, bool SUB16 = true, bool SUB64 = false>
+template<int TG, bool STAGE_GRID = kStageIqGrid<TG>, bool SUB16 = true, bool SUB64 = false, int TU = TG>
 __global__ void __launch_bounds__(256) native_gu_multi_kernel(const unsigned long long* __restrict__ grp_ptr,
                                                               const int32_t* __restrict__ grp_start,
                                                               const int32_t* __restrict__ n_groups,
                                                               const int32_t* __restrict__ ent_tok,
                                                               const block_q8_1* __restrict__ xq, NativeExpertLayout L,
                                                               float* __restrict__ gate, float* __restrict__ up) {
+    // v6 mixed gate/up (TU != TG): stage BOTH roles' grids -- the gate's at the buffer's head, the up's
+    // after it -- and the full-warp loop decodes each role's rows on its own dot.  A mixed launch keeps
+    // SUB16 false (the sub-16 path assumes one type), so only the full-warp loop runs.
+    static_assert(TU == TG || !SUB16, "native_gu_multi_kernel: a mixed gate/up layer launches with SUB16=false");
     const int ng = *n_groups;
     if (blockIdx.y >= ng) return;
-    STRATA_SHARED_ALIGN16_U32(s_grid_buf, IqGridWords<TG, STAGE_GRID>::value);
+    constexpr int kWordsG = IqGridWords<TG, STAGE_GRID>::value;
+    constexpr int kWordsU = (TU == TG) ? 0 : IqGridWords<TU, STAGE_GRID>::value;
+    STRATA_SHARED_ALIGN16_U32(s_grid_buf, kWordsG + kWordsU);
     const uint32_t* s_grid = stage_iq_grid<TG, STAGE_GRID>(s_grid_buf, threadIdx.x, 256);
+    const uint32_t* s_grid_u = (TU == TG) ? s_grid : stage_iq_grid<TU, STAGE_GRID>(s_grid_buf + kWordsG, threadIdx.x, 256);
     const int nb = (int) (L.n_embd / Fmt<TG>::qk), xb = (int) (L.n_embd / 32);
+    const int nb_u = (TU == TG) ? nb : (int) (L.n_embd / Fmt<TU>::qk);
     if constexpr (SUB16 && (TG == 144 || TG == 145)) {
         if (nb * Fmt<TG>::ipb == 160) {   // the trellis rows (tq_sub8_on): 160 dots at n_embd 2560, 8 lanes a row
             const int subwarp = threadIdx.x >> 3, t = threadIdx.x & 7;
@@ -2782,7 +2793,8 @@ __global__ void __launch_bounds__(256) native_gu_multi_kernel(const unsigned lon
     if (row >= 2 * L.n_ff) break;
     const bool is_up = row >= L.n_ff;
     const int r = is_up ? row - (int) L.n_ff : row;
-    const size_t w_off = (is_up ? L.up_off : 0) + (size_t) r * L.gu_row;
+    // v6 mixed gate/up: the up rows stride on up_row's bytes (== gu_row for a uniform layer)
+    const size_t w_off = is_up ? (L.up_off + (size_t) r * L.up_row) : ((size_t) r * L.gu_row);
     float* dst = is_up ? up : gate;
     for (int g = blockIdx.y; g < ng; g += gridDim.y) {   // the group stride, as native_gu_kernel
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
@@ -2796,22 +2808,30 @@ __global__ void __launch_bounds__(256) native_gu_multi_kernel(const unsigned lon
             if (n == 1) {
                 const int off1[1] = { ent_tok[e] * xb };
                 float s1[1];
-                row_dot_multi<TG, 1, true, STAGE_GRID>(wr, xq, off1, 1, nb, lane, s1, s_grid);
+                if constexpr (TU == TG) row_dot_multi<TG, 1, true, STAGE_GRID>(wr, xq, off1, 1, nb, lane, s1, s_grid);
+                else if (is_up)         row_dot_multi<TU, 1, true, STAGE_GRID>(wr, xq, off1, 1, nb_u, lane, s1, s_grid_u);
+                else                    row_dot_multi<TG, 1, true, STAGE_GRID>(wr, xq, off1, 1, nb, lane, s1, s_grid);
                 if (lane == 0) dst[(size_t) e * L.n_ff + r] = s1[0] * sc;
             } else if (n == 2) {
                 const int off2[2] = { ent_tok[e] * xb, ent_tok[e + 1] * xb };
                 float s2[2];
-                row_dot_multi<TG, 2, true, STAGE_GRID>(wr, xq, off2, 2, nb, lane, s2, s_grid);
+                if constexpr (TU == TG) row_dot_multi<TG, 2, true, STAGE_GRID>(wr, xq, off2, 2, nb, lane, s2, s_grid);
+                else if (is_up)         row_dot_multi<TU, 2, true, STAGE_GRID>(wr, xq, off2, 2, nb_u, lane, s2, s_grid_u);
+                else                    row_dot_multi<TG, 2, true, STAGE_GRID>(wr, xq, off2, 2, nb, lane, s2, s_grid);
                 if (lane < 2) dst[(size_t) (e + lane) * L.n_ff + r] = s2[lane] * sc;
             } else if (n == 3) {
                 const int off3[3] = { ent_tok[e] * xb, ent_tok[e + 1] * xb, ent_tok[e + 2] * xb };
                 float s3[3];
-                row_dot_multi<TG, 3, true, STAGE_GRID>(wr, xq, off3, 3, nb, lane, s3, s_grid);
+                if constexpr (TU == TG) row_dot_multi<TG, 3, true, STAGE_GRID>(wr, xq, off3, 3, nb, lane, s3, s_grid);
+                else if (is_up)         row_dot_multi<TU, 3, true, STAGE_GRID>(wr, xq, off3, 3, nb_u, lane, s3, s_grid_u);
+                else                    row_dot_multi<TG, 3, true, STAGE_GRID>(wr, xq, off3, 3, nb, lane, s3, s_grid);
                 if (lane < 3) dst[(size_t) (e + lane) * L.n_ff + r] = s3[lane] * sc;
             } else {
                 const int off4[4] = { ent_tok[e] * xb, ent_tok[e + 1] * xb, ent_tok[e + 2] * xb, ent_tok[e + 3] * xb };
                 float s4[4];
-                row_dot_multi<TG, 4, true, STAGE_GRID>(wr, xq, off4, 4, nb, lane, s4, s_grid);
+                if constexpr (TU == TG) row_dot_multi<TG, 4, true, STAGE_GRID>(wr, xq, off4, 4, nb, lane, s4, s_grid);
+                else if (is_up)         row_dot_multi<TU, 4, true, STAGE_GRID>(wr, xq, off4, 4, nb_u, lane, s4, s_grid_u);
+                else                    row_dot_multi<TG, 4, true, STAGE_GRID>(wr, xq, off4, 4, nb, lane, s4, s_grid);
                 if (lane < 4) dst[(size_t) (e + lane) * L.n_ff + r] = s4[lane] * sc;
             }
         }
@@ -4273,13 +4293,13 @@ __global__ void dequant_flat_kernel(int ty, const void* __restrict__ vx, dst_t* 
     }
 }
 // gate/up: superblock i of a role matrix (n_embd/256 per row) -> interleaved row 2r + parity
-__global__ void dequant_gu_kernel(int ty, const void* __restrict__ gate, const void* __restrict__ up, int64_t per_row,
+__global__ void dequant_gu_kernel(int ty, int ty_up, const void* __restrict__ gate, const void* __restrict__ up, int64_t per_row,
                                   __half* __restrict__ y, const float* __restrict__ tail) {
     const int64_t i = blockIdx.x;
     const int parity = blockIdx.y;
     const int64_t r = i / per_row, c = i % per_row;
     __half* dst = y + ((2 * r + parity) * per_row + c) * QK_K;
-    dq_dispatch<__half>(ty, parity ? up : gate, i, dst, threadIdx.x);
+    dq_dispatch<__half>(parity ? ty_up : ty, parity ? up : gate, i, dst, threadIdx.x);
     if (tail != nullptr) {        // NVFP4: gate * s_gate, up * s_up (s_down on the down output: FP16 would underflow)
         __syncwarp();
         const float sc = ld_f32_u((const uint8_t*) tail + (parity ? 4u : 0u));
@@ -5071,7 +5091,7 @@ bool expdec_gu_ok(const NativeExpertLayout& L) {
     // STRATA_RDNA23 cards): any other card keeps the old test, which a 2048-wide row never passed
     if (!strata::core::q4_opt_enabled()) return false;
 #endif
-    return fmt && L.had_block == 0 && L.tail_off == 0 && L.n_embd == 32 * ED_XB && L.n_ff % 64 == 0 && L.n_ff > 0;
+    return fmt && (L.up_type <= 0 || L.up_type == L.gu_type) && L.had_block == 0 && L.tail_off == 0 && L.n_embd == 32 * ED_XB && L.n_ff % 64 == 0 && L.n_ff > 0;
 }
 bool expdec_down_ok(const NativeExpertLayout& L) {
     const bool iq_ok = (ED_HB == 16) && (L.d_type == 18 || L.d_type == 21 || L.d_type == 22) && strata::core::q4_opt_enabled();
@@ -5285,6 +5305,18 @@ void launch_gu(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, con
     }
 }
 
+// v6 mixed gate/up (the pack gave gate and up different quant types): the full-warp multi kernel with
+// BOTH roles' grids staged, each role's rows decoding on its own dot at its own row stride.  Only the
+// pairs a pack can actually carry are instantiated; native_expert_grouped's dispatch names the rest.
+template<int TG, int TU>
+void launch_gu2(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, const int32_t* grp_start,
+                const int32_t* n_groups, const int32_t* ent_tok, const block_q8_1* X, const NativeExpertLayout& L,
+                float* gate, float* up) {
+    static_assert(kSplit<TG> && kSplit<TU>, "launch_gu2: the mixed path takes the split (grid-staged) formats");
+    static_assert(!kTqType<TG> && !kTqType<TU>, "launch_gu2: trellis types stay on the single-type path");
+    native_gu_multi_kernel<TG, true, false, false, TU><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
+}
+
 // 147-verify: STRATA_GU_SWIGLU=1 runs gate/up, SwiGLU and the q8_1 blocks as native_gu_swiglu_kernel, where launch_gu would
 // run native_gu_multi_kernel's 16-lane path (n_embd 2560, the split formats); bitwise the same hq.  Unset: on for a compute
 // capability 12.0 card (sm120_series.hpp; RTX PRO 5000, 6 pairs: decode +0.6% story, +0.9% code, +0.5% 8K, 6/6 each, the
@@ -5315,7 +5347,8 @@ bool launch_gu_swiglu(const NativeExpertLayout& L, int64_t gy, cudaStream_t s, c
     if constexpr (!kSplit<TG>) {
         return false;
     } else {
-        if (g_old_kernels || split_off<TG>() || g_no_sub16_gu || L.had_block != 0 || L.n_ff % 32 != 0 || L.n_ff <= 0) return false;
+        if (g_old_kernels || split_off<TG>() || g_no_sub16_gu || L.had_block != 0 || L.n_ff % 32 != 0 || L.n_ff <= 0 ||
+            (L.up_type > 0 && L.up_type != L.gu_type)) return false;   // mixed gate/up: the two-type multi kernel takes it
         const dim3 grid((unsigned) (L.n_ff / 32), (unsigned) gy);
         bool stage = false;
         if constexpr (kStageIqGrid<TG>) stage = g_stage_grid && !((TG == 18 || TG == 21) && !stage_tables_on()) && !(kTqType<TG> && !tq_stage_on());
@@ -6586,9 +6619,10 @@ void iq_dequant_f32(int t, const void* src, int64_t n, float* dst, void* stream)
 }
 
 void iq_dequant_gu_f16(int t, const void* gate, const void* up, int64_t n_ff, int64_t n_embd, uint16_t* dst, void* stream,
-                       const float* tail) {
+                       const float* tail, int up_type) {
     // checked like the other entry points: an unknown type used to leave `dst` unwritten, a wrong prompt and no error
-    if (n_embd % 256 != 0 || !is_iq(t)) { std::fprintf(stderr, "iq_dequant_gu_f16: type %d / %lld\n", t, (long long) n_embd); std::exit(1); }
+    if (up_type <= 0) up_type = t;
+    if (n_embd % 256 != 0 || !is_iq(t) || !is_iq(up_type)) { std::fprintf(stderr, "iq_dequant_gu_f16: type %d/%d / %lld\n", t, up_type, (long long) n_embd); std::exit(1); }
     const int64_t per_row = n_embd / 256;
 #if defined(__HIPCC__)
     static const bool r97_dq = strata::core::r9700_pf_sub("STRATA_R9700_Q4_PF_DEQUANT", true);
@@ -6598,7 +6632,7 @@ void iq_dequant_gu_f16(int t, const void* gate, const void* up, int64_t n_ff, in
         return;
     }
 #endif
-    dequant_gu_kernel<<<dim3((unsigned) (n_ff * per_row), 2), 32, 0, (cudaStream_t) stream>>>(t, gate, up, per_row,
+    dequant_gu_kernel<<<dim3((unsigned) (n_ff * per_row), 2), 32, 0, (cudaStream_t) stream>>>(t, up_type, gate, up, per_row,
                                                                                            (__half*) dst, tail);
     check("iq_dequant_gu_f16");
 }
@@ -6660,21 +6694,21 @@ const float* hadamard_device_signs(const float* host, int width) {
     return d;
 }
 
-bool native_expert_supported(int gu_type, int d_type, int64_t n_embd, int64_t n_ff) noexcept {
-#if defined(STRATA_HAVE_Q4S)
-    if (gu_type == strata::core::kNativeTypeQ4s && d_type == strata::core::kNativeTypeQ4s) {
-        return n_embd > 0 && n_ff > 0 && (n_embd % 256) == 0 && (n_ff % 128) == 0;
-    }
-#endif
-    const int qg = gu_qk(gu_type), qd = d_qk(d_type);
+bool native_expert_supported(int gu_type, int up_type, int d_type, int64_t n_embd, int64_t n_ff) noexcept {
+    if (up_type <= 0) up_type = gu_type;
+    const int qg = gu_qk(gu_type), qu = gu_qk(up_type), qd = d_qk(d_type);
     // a type without row bytes would make every row (and the up/down offsets) 0: refused, not run wrong
-    return qg > 0 && qd > 0 && iq_row_bytes(gu_type, n_embd) > 0 && iq_row_bytes(d_type, n_ff) > 0 && is_iq(gu_type) && is_iq(d_type) && n_embd % qg == 0 && n_ff % qd == 0 &&
+    return qg > 0 && qu > 0 && qd > 0 && iq_row_bytes(gu_type, n_embd) > 0 && iq_row_bytes(up_type, n_embd) > 0 &&
+           iq_row_bytes(d_type, n_ff) > 0 && is_iq(gu_type) && is_iq(up_type) && is_iq(d_type) &&
+           n_embd % qg == 0 && n_embd % qu == 0 && n_ff % qd == 0 &&
            n_embd % 256 == 0 && (n_ff * n_embd) % 256 == 0;
 }
 
-NativeExpertLayout native_expert_layout(int gu_type, int d_type, int64_t n_embd, int64_t n_ff) {
+NativeExpertLayout native_expert_layout(int gu_type, int up_type, int d_type, int64_t n_embd, int64_t n_ff) {
     NativeExpertLayout L;
+    if (up_type <= 0) up_type = gu_type;
     L.gu_type = gu_type;
+    L.up_type = up_type;
     L.d_type = d_type;
     L.n_embd = n_embd;
     L.n_ff = n_ff;
@@ -6685,9 +6719,10 @@ NativeExpertLayout native_expert_layout(int gu_type, int d_type, int64_t n_embd,
     }
 #endif
     L.gu_row = iq_row_bytes(gu_type, n_embd);
+    L.up_row = iq_row_bytes(up_type, n_embd);
     L.d_row = iq_row_bytes(d_type, n_ff);
     L.up_off = (size_t) n_ff * L.gu_row;
-    L.down_off = 2 * L.up_off;
+    L.down_off = L.up_off + (size_t) n_ff * L.up_row;
     L.bytes = L.down_off + (size_t) n_embd * L.d_row;
     // NVFP4: {s_gate, s_up, s_down, 0} after down (tools/iq_pack.py) whenever any projection is NVFP4; a mixed
     // expert's other projection has 1.0 there, so the kernels below multiply by it unconditionally
@@ -9948,7 +9983,7 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     if (g_exp_phase != 2 && !gs_done) {
 #endif
 #if STRATA_EXP_LAYOUTS
-    const bool lds_gu = !nib_layout(L) && (em0 == 5 || em0 == 6 || em0 == 7 || em0 == 8) && ((kExpLds16 && L.gu_type == 16) || L.gu_type == 18 || L.gu_type == 21 || L.gu_type == 22 || L.gu_type == 23);
+    const bool lds_gu = !nib_layout(L) && (em0 == 5 || em0 == 6 || em0 == 7 || em0 == 8) && ((kExpLds16 && L.gu_type == 16) || L.gu_type == 18 || L.gu_type == 21 || L.gu_type == 22 || L.gu_type == 23) && (L.up_type <= 0 || L.up_type == L.gu_type);
     if (lds_gu) {
         const dim3 gl((unsigned) ((2 * L.n_ff + LDS_RB - 1) / LDS_RB), (unsigned) cap_groups);
         const size_t sh = (size_t) LDS_NT * (size_t) (L.n_embd / 32) * sizeof(block_q8_1);
@@ -9983,12 +10018,22 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
                       n_groups, ent_tok, X, gate, up);
     else
 #endif
-    if (!expdec_gu(L, gy, cap_groups, s, grp_ptr, grp_start, n_groups, ent_tok, X, gate, up))   // STRATA_EXPDEC=1
-    switch (L.gu_type) {
+    if (!expdec_gu(L, gy, cap_groups, s, grp_ptr, grp_start, n_groups, ent_tok, X, gate, up)) {   // STRATA_EXPDEC=1
+        if (L.up_type > 0 && L.up_type != L.gu_type) {   // v6 mixed gate/up: the two-type multi kernel
+            switch (((uint64_t) L.gu_type << 8) | (uint8_t) L.up_type) {
+#define STRATA_GU2(G, U) \
+                case ((uint64_t) G << 8) | (uint8_t) U: launch_gu2<G, U>(ggu, s, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up); break;
+                STRATA_GU2(17, 22) STRATA_GU2(18, 21) STRATA_GU2(22, 18) STRATA_GU2(18, 22)
+#undef STRATA_GU2
+                default: std::fprintf(stderr, "native_expert_grouped: mixed gate/up pair %d/%d has no kernel\n", L.gu_type, L.up_type); std::exit(1);
+            }
+        } else
+        switch (L.gu_type) {
 #define STRATA_GU(T) case T: launch_gu<T>(ggu, s, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up); break;
-        STRATA_GU_FMTS(STRATA_GU)
+            STRATA_GU_FMTS(STRATA_GU)
 #undef STRATA_GU
-        default: std::fprintf(stderr, "native_expert_grouped: gate/up type %d\n", L.gu_type); std::exit(1);
+            default: std::fprintf(stderr, "native_expert_grouped: gate/up type %d\n", L.gu_type); std::exit(1);
+        }
     }
 #if STRATA_EXP_LAYOUTS
     }

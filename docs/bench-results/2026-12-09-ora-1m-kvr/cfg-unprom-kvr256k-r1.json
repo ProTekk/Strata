@@ -1,0 +1,68 @@
+{
+ "exe": "/home/jacob/strata-aimd/build-aimd16/strata",
+ "cwd": "/home/jacob/strata-aimd",
+ "tokenizer": "/home/jacob/Strata-data/packs/qwen4-ora-3p5/tokenizer",
+ "model_name": "ora-unprom-kvr256k-r1",
+ "answer_room": false,
+ "reasoning_close_retry": true,
+ "log": "/home/jacob/strata-aimd/docs/bench-results/2026-12-09-ora-1m-kvr/server-unprom-kvr256k-r1.log",
+ "lib_dirs": [
+  "/usr/local/cuda/bin",
+  "/usr/local/cuda/lib64"
+ ],
+ "port": 8091,
+ "gpu": 0,
+ "gpus_asked": true,
+ "sampling": {
+  "temperature": 1,
+  "top_p": 0.95,
+  "top_k": 20,
+  "min_p": 0
+ },
+ "vram_elastic": false,
+ "env": {
+  "STRATA_ENGINE_NICE": "0",
+  "STRATA_LOOKUP_RAMP": "1"
+ },
+ "args": [
+  "--pack",
+  "/home/jacob/Strata-data/packs/qwen4-ora-3p5",
+  "--native",
+  "/home/jacob/models/qwen4-ora/3.5bpw/ora-3p5-trunk40.gguf",
+  "--ple-gguf",
+  "/home/jacob/models/qwen4-ora/3.5bpw/Qwen4-35B-A3B-Ora-3.5bpw-00002-of-00002.gguf",
+  "--expert-profile",
+  "/home/jacob/Strata-data/profiles/expert-profile-qwen4-unbound.bin",
+  "--expert-cache",
+  "auto",
+  "--prefill",
+  "auto",
+  "--spec",
+  "4",
+  "--mtp",
+  "/home/jacob/Strata-data/mtp/unbound-rt-q8",
+  "--spec-min-p",
+  "0.35",
+  "--max-context",
+  "1048576",
+  "--kv",
+  "int8",
+  "--kv-resident",
+  "262144",
+  "--resident-budget-gib",
+  "44",
+  "--vram-reserve-mib",
+  "391",
+  "--lookup-max-t",
+  "16"
+ ],
+ "open_browser": false,
+ "vision": {
+  "exe": "/home/jacob/strata-0226-tq/build-vision-gpu/bin/strata-vision",
+  "mmproj": "/home/jacob/Strata-data/models/mmproj-Qwen4-35B-A3B-F16.gguf",
+  "model": "/home/jacob/models/qwen4-ora/3.5bpw/ora-3p5-trunk40.gguf",
+  "gpu": true,
+  "max_tokens": 1024,
+  "elastic": false
+ }
+}

@@ -476,7 +476,7 @@ def expert_layout(model: Model, src: pathlib.Path):
     n_expert = int(T[routers[0]].shape[1])   # router rows = experts kept (pruned models ship < 512)
     if any(int(T[n].shape[1]) != n_expert for n in routers):
         return "the routers disagree on the expert count; a per-layer pruned model cannot be packed"
-    layout, lines, offset, n_split = [], [], 0, 0
+    layout, rows, offset, n_split = [], [], 0, 0
     for b in blocks:
         # `l` is this block's EXPERT ORDINAL - the line's first column, which the engine requires contiguous
         # from 0 - while `b` is its block, which names its tensors. The two are equal for a model where every
@@ -489,8 +489,11 @@ def expert_layout(model: Model, src: pathlib.Path):
         if any(t.expected_bytes() is None or len(t.shape) != 3 or int(t.shape[2]) != n_expert for t in ts):
             return "%s %d: an expert tensor is not [*, *, %d] of whole blocks" % (noun, b, n_expert)
         per = [t.expected_bytes() // n_expert for t in ts]
-        if per[0] != per[1] or ts[0].type_name != ts[1].type_name:
-            return "%s %d: gate and up differ in type" % (noun, b)
+        # v6 carries the up type per row, so gate and up MAY differ (Ora's allocation quants): the
+        # engine's two-type multi kernel covers the IQ2_x/IQ3_x pairs and its startup check names any
+        # other pair.  A mixed NVFP4 gate/up is refused by the engine, so fail here instead.
+        if ts[0].type_name != ts[1].type_name and (ts[0].type_name == "NVFP4" or ts[1].type_name == "NVFP4"):
+            return "%s %d: a mixed NVFP4 gate/up layer is not supported" % (noun, b)
         blob = per[0] + per[1] + per[2]
         nvfp4 = ts[0].type_name == "NVFP4" or ts[2].type_name == "NVFP4"
         if nvfp4:
@@ -502,29 +505,42 @@ def expert_layout(model: Model, src: pathlib.Path):
             if any(t.type_name == "NVFP4" and "blk.%d.ffn_%s_exps.scale" % (b, r) not in T for t, r in zip(ts, ROLES)):
                 return "%s %d: NVFP4 experts without their .scale tensors" % (noun, b)
             blob += NVFP4_TAIL
-        layout.append((l, ts[0].type_id, ts[2].type_id, offset, blob, ts))
+        layout.append((l, ts[0].type_id, ts[1].type_id, ts[2].type_id, offset, blob, ts))
         ws = [model.where[n] for n in names]
         files = ["" if w[3] == src else w[3].name for w in ws]
         column = files[0] if len(set(files)) == 1 else ",".join(files)
         n_split += len(set(files)) != 1
-        if nvfp4:   # no GGUF offsets: experts.bin is the only source that carries the scale tails
-            lines.append("%d %d %d %d %d" % (l, ts[0].type_id, ts[2].type_id, offset, blob))
-            offset += blob * n_expert
-            continue
-        line = "%d %d %d %d %d %d %d %d" % (l, ts[0].type_id, ts[2].type_id, offset, blob,
-                                            *[w[0].data_start + w[1].offset for w in ws])
-        lines.append(line + ("" if not column else " " + column))
+        offs = [w[0].data_start + w[1].offset for w in ws]
+        # (l, gate_type, up_type, down_type, offset, blob, gate_off, up_off, down_off, shard column); the
+        # line format below depends on whether any layer is mixed (v6) or none is (v3/v4, unchanged)
+        rows.append((l, ts[0].type_id, ts[1].type_id, ts[2].type_id, offset, blob,
+                     None if nvfp4 else offs[0], None if nvfp4 else offs[1], None if nvfp4 else offs[2], column))
         offset += blob * n_expert
+    mixed = any(row[1] != row[2] for row in rows)
+    ver = 6 if mixed else (4 if n_split else 3)
+    lines = []
+    for row in rows:
+        l, gt, ut, dt, off, blob, go, uo, dox, column = row
+        tail = "" if not column else " " + column
+        if go is None:   # NVFP4: no GGUF offsets -- experts.bin is the only source that carries the scale tails
+            lines.append(("%d %d %d %d %d %d" if mixed else "%d %d %d %d %d") % ((l, gt, ut, dt, off, blob) if mixed
+                         else (l, gt, dt, off, blob)))
+        elif mixed:
+            lines.append("%d %d %d %d %d %d %d %d %d%s" % (l, gt, ut, dt, off, blob, go, uo, dox, tail))
+        else:
+            lines.append("%d %d %d %d %d %d %d %d%s" % (l, gt, dt, off, blob, go, uo, dox, tail))
     if n_split:
-        head = ("# strata native experts v4: layer gu_type d_type offset blob_bytes gate_off up_off down_off "
-                "[shard | gate,up,down] (n_expert %d, total %d; absolute offsets in %s, or in the named shard "
-                "beside it - per role where the column is gate,up,down)\n" % (n_expert, offset, src.name))
-        print("%d layer(s) have their gate/up/down in different shards: native_experts.txt v4, per-role shard "
-              "column for %s" % (n_split, ", ".join(str(l) for l, *_ in layout if "," in lines[l])))
+        head = ("# strata native experts v%d: layer gate_type up_type d_type offset blob_bytes gate_off up_off "
+                "down_off [shard | gate,up,down] (n_expert %d, total %d; absolute offsets in %s, or in the named "
+                "shard beside it - per role where the column is gate,up,down; up_type == gate_type unless the "
+                "quant gave the two roles different formats)\n" % (ver, n_expert, offset, src.name))
+        print("%d layer(s) have their gate/up/down in different shards: native_experts.txt v%d, per-role shard "
+              "column for %s" % (n_split, ver, ", ".join(str(row[0]) for row in rows if "," in (row[9] or ""))))
     else:
-        head = ("# strata native experts v3: layer gu_type d_type offset blob_bytes gate_off up_off down_off [shard] "
-                "(n_expert %d, total %d; absolute offsets in %s, or in the named shard beside it)\n"
-                % (n_expert, offset, src.name))
+        head = ("# strata native experts v%d: layer gate_type up_type d_type offset blob_bytes gate_off up_off "
+                "down_off [shard] (n_expert %d, total %d; absolute offsets in %s, or in the named shard beside "
+                "it; up_type == gate_type unless the quant gave the two roles different formats)\n"
+                % (ver, n_expert, offset, src.name))
     return layout, head + "".join(line + "\n" for line in lines), n_expert, offset
 
 
@@ -532,14 +548,18 @@ NATIVE_HEAD = re.compile(r"^# strata native experts v(\d+):")
 
 
 def native_experts_v5(text: str) -> str:
-    """native_experts.txt as expert_layout writes it (v3, or v4 with per-role shards) -> the same table marked v5
-    (Hadamard-folded experts, hadamard.txt beside it), or an error string naming the version it cannot mark."""
+    """native_experts.txt as expert_layout writes it (v3, v4 with per-role shards, or v6 with per-role
+    types) -> the same table marked Hadamard-folded (hadamard.txt beside it), or an error string naming the
+    version it cannot mark.  A v3/v4 table's header is rewritten to v5; a v6 table keeps its header -- the
+    per-role type columns are orthogonal to the rotation, and hadamard.txt's presence is the marker."""
     head, rest = text.split("\n", 1) if "\n" in text else (text, "")
     m = NATIVE_HEAD.match(head)
-    if not m or m.group(1) not in ("3", "4"):
+    if not m or m.group(1) not in ("3", "4", "6"):
         found = "v" + m.group(1) if m else "without a version header (%r)" % head[:40]
-        return ("cannot mark native_experts.txt %s as v5 for Hadamard-folded experts: only v3 and v4 tables are "
-                "supported" % found)
+        return ("cannot mark native_experts.txt %s as Hadamard-folded: only v3, v4 and v6 tables are supported"
+                % found)
+    if m.group(1) == "6":
+        return head + " - v6: per-role gate/up types; Hadamard-folded experts, see hadamard.txt\n" + rest
     return "# strata native experts v5:" + head[m.end():] + " - v5: Hadamard-folded experts, see hadamard.txt\n" + rest
 
 
@@ -585,7 +605,8 @@ def hadamard_spec(meta: dict, layout, n_embd: int, n_ff: int):
     for l, r in enumerate(roles):
         if bool(r & 1) != bool(r & 2):
             return "layer %d: prism.hadamard folds only one of gate/up (they share one input)" % l
-        if r and 42 in (layout[l][1] if r & 3 else -1, layout[l][2] if r & 4 else -1):
+        if r and 42 in (layout[l][1] if r & 1 else -1, layout[l][2] if r & 2 else -1,
+                        layout[l][3] if r & 4 else -1):
             return "layer %d: a Hadamard-folded Q2_0 expert (the engine's Q2_0 rows cannot rotate)" % l
     lines = ["# strata hadamard v1: prism.hadamard (normalized-sylvester-walsh-hadamard, input-last-dimension, "
              "sign_mode %s), written by tools/iq_pack.py" % mode, "block %d" % block]
@@ -687,14 +708,18 @@ def main() -> int:
         a.experts_bin = True   # the GGUF holds the weights without the scale tails: the engine must read experts.bin
     # ---- prism.hadamard: rotated experts need hadamard.txt beside native_experts.txt, which becomes v5 so an engine
     # that cannot rotate refuses the pack (instead of running the folded experts on unrotated activations)
-    t0 = layout[0][5]
+    t0 = layout[0][6]
     had = hadamard_spec(g.metadata, layout, int(t0[0].shape[0]), int(t0[2].shape[0]))
     if isinstance(had, str) and not had.startswith("# strata hadamard"):
         print("prism.hadamard: " + had)
         return 1
+    if had is not None and any(row[1] != row[2] for row in layout):
+        print("prism.hadamard: Hadamard-folded experts with mixed gate/up types are not supported (the rotation "
+              "predates the v6 per-role table)")
+        return 1
     if had is not None:
         text = native_experts_v5(text)
-        if not text.startswith("# strata native experts v5:"):
+        if not (text.startswith("# strata native experts v5:") or text.startswith("# strata native experts v6:")):
             print("prism.hadamard: " + text)
             return 1
         print("prism.hadamard: %d layer(s) of Hadamard-folded experts (block %s, %s signs): hadamard.txt, "
@@ -735,7 +760,7 @@ def main() -> int:
         # geometry packed into the same folder can share: compare the first and last blobs of the first, middle and
         # last layers with the GGUF too (six blobs, so an unchanged pack is still reused at once)
         with open(path, "rb") as f:
-            for l, gt, dt, off, blob, ts in (layout[0], layout[len(layout) // 2], layout[-1]):
+            for l, gt, ut, dt, off, blob, ts in (layout[0], layout[len(layout) // 2], layout[-1]):
                 for e in (0, n_expert - 1):
                     f.seek(off + e * blob)
                     want_blob = b"".join(model.bytes(t.name).reshape(n_expert, -1)[e].tobytes() for t in ts)
@@ -809,8 +834,8 @@ def main() -> int:
     if part.exists():
         done = read_json(progress)
         k = done.get("layers") if isinstance(done, dict) and done.get("want") == want else None
-        if isinstance(k, int) and 0 < k <= len(layout) and part.stat().st_size >= (layout[k][3] if k < len(layout) else offset):
-            l, gt, dt, off, blob, ts = layout[k - 1]
+        if isinstance(k, int) and 0 < k <= len(layout) and part.stat().st_size >= (layout[k][4] if k < len(layout) else offset):
+            l, gt, ut, dt, off, blob, ts = layout[k - 1]
             last = layer_blobs(l, blob, ts)
             if last is not None:
                 with open(part, "rb") as f:
@@ -823,12 +848,12 @@ def main() -> int:
                   % (start, len(layout), start), flush=True)
         else:
             print("the earlier packing was interrupted and cannot be continued: starting it again", flush=True)
-    resume_at = layout[start][3] if start < len(layout) else offset
+    resume_at = layout[start][4] if start < len(layout) else offset
     with open(part, "r+b" if start else "wb") as fo:
         if start:
             fo.truncate(resume_at)       # whatever followed the last recorded layer is a partial write
             fo.seek(resume_at)
-        for l, gt, dt, off, blob, ts in layout[start:]:
+        for l, gt, ut, dt, off, blob, ts in layout[start:]:
             chunk = layer_blobs(l, blob, ts)
             if chunk is None:
                 return 1

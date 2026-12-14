@@ -77,6 +77,10 @@ def main():
         print(f"dry run: {len(promote)} tensors would be promoted")
         return 0
 
+    if not promote:
+        print("nothing to promote — gate == up everywhere; trunk left untouched")
+        return 0
+
     tmp = src.with_name(src.name + ".promoting")
     w = gguf.GGUFWriter(str(tmp), arch="qwen4exp")
     w.data_alignment = r.alignment

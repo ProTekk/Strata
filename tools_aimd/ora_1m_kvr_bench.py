@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Ora 3.5bpw (un-promoted, v6 mixed) depth sweep to ~1M: PP + TG + KV-hit + needle recall.
+A/B: kv-resident 16384 (baseline) vs 262144 (trained-256K-in-VRAM). 2 alternating rounds.
+Boots each arm on 8091 (house :9000 must be DOWN). Self-contained: no transformers; filler
+built by repetition, actual prompt_n read from the serve log. Receipts: JSONL per arm/round.
+"""
+import json, os, re, signal, subprocess, sys, time, urllib.request, ctypes
+
+TREE = "/home/jacob/strata-aimd"
+R = f"{TREE}/docs/bench-results/2026-12-09-ora-1m-kvr"
+os.makedirs(R, exist_ok=True)
+BASE_CFG = f"{TREE}/strata-qwen4-ora-3p5.json"
+VENV = f"{TREE}/.venv/bin/python"
+EXE = f"{TREE}/build-aimd16/strata"
+PORT = 8091
+BASE = f"http://127.0.0.1:{PORT}"
+KEY = "test"
+
+LINE = re.compile(
+    r"prompt (\d+) tokens = (\d+) reused \+ (\d+) read in (\d+) ms \(([\d.]+) tok/s\), "
+    r"(\d+) generated in (\d+) ms \(([\d.]+) tok/s\), drafts accepted (\d+) of (\d+)")
+KVLINE = re.compile(r"KV streaming: ([\d.]+)% of (\d+) block reads hit VRAM, ([\d.]+) MiB read from RAM")
+
+UNIT = ("The telemetry pipeline aggregates per-host latency samples into rolling windows. "
+        "Each batch is normalized against the trailing p99 before anomaly scoring. "
+        "Downstream consumers subscribe to the compressed delta stream and rebuild state lazily. ")
+# ~5.9 chars/token for this dense prose (calibrated: 14745 chars -> 2516 tokens); actual prompt_n read back.
+CPT = 5.9
+
+def filler(target_tokens):
+    chars = int(target_tokens * CPT)
+    k = chars // len(UNIT) + 1
+    return (UNIT * k)[:chars]
+
+def needle(target_tokens):
+    passkey = "7492813"
+    half = filler(target_tokens // 2)
+    return (half + f"\n\n# BENCHMARK LOG ENTRY: The verification reference number for Project Atlas is {passkey}. "
+            f"Please record reference number {passkey}.\n\n" + half +
+            "\nQuestion: Based on the benchmark log entry above, what is the exact 7-digit verification "
+            "reference number for Project Atlas? Reply with the number and a brief confirmation.")
+
+def evict():
+    libc = ctypes.CDLL("libc.so.6", use_errno=True)
+    roots = ["/home/jacob/models/qwen4-ora", "/home/jacob/Strata-data/packs/qwen4-ora-3p5",
+             "/home/jacob/Strata-data/mtp/unbound-rt-q8"]
+    n = 0
+    for root in roots:
+        for dp, _, fns in os.walk(root):
+            for fn in fns:
+                p = os.path.join(dp, fn)
+                try:
+                    if os.path.getsize(p) < (64 << 20): continue
+                    fd = os.open(p, os.O_RDONLY)
+                    libc.posix_fadvise(fd, 0, 0, 3)  # DONTNEED
+                    os.close(fd); n += 1
+                except OSError: pass
+    return n
+
+def boot(name, kvr, tag):
+    evict()
+    cfg = json.load(open(BASE_CFG))
+    cfg["exe"] = EXE; cfg["cwd"] = TREE; cfg["port"] = PORT
+    cfg["model_name"] = f"ora-{name}-{tag}"
+    cfg["log"] = f"{R}/server-{name}-{tag}.log"
+    cfg["open_browser"] = False
+    cfg.setdefault("env", {})["STRATA_LOOKUP_RAMP"] = "1"
+    args = cfg["args"]
+    args[args.index("--kv-resident") + 1] = str(kvr)
+    # smaller conversation cache for the bench (avoid suffix-resume contaminating cold PP)
+    if "--conversation-cache-mib" in args:
+        args[args.index("--conversation-cache-mib") + 1] = "2048"
+    p = f"{R}/cfg-{name}-{tag}.json"
+    json.dump(cfg, open(p, "w"), indent=1)
+    proc = subprocess.Popen([VENV, "terminal/serve/server.py", "--engine", "strata",
+                             "--config", p, "--port", str(PORT), "--host", "127.0.0.1",
+                             "--api-key", KEY], cwd=TREE,
+                            stdout=open(f"{R}/console-{name}-{tag}.log", "w"), stderr=subprocess.STDOUT)
+    t0 = time.time()
+    while time.time() - t0 < 600:
+        try:
+            with urllib.request.urlopen(BASE + "/health", timeout=5) as r:
+                if json.loads(r.read()).get("loaded"): break
+        except Exception: pass
+        time.sleep(2)
+    else:
+        raise RuntimeError("never loaded")
+    return proc, cfg["log"], time.time() - t0
+
+def stop(proc):
+    proc.send_signal(signal.SIGINT)
+    try: proc.wait(timeout=60)
+    except subprocess.TimeoutExpired: proc.kill()
+    for _ in range(30):
+        try:
+            u = int(subprocess.check_output(["nvidia-smi", "--query-gpu=memory.used",
+                                             "--format=csv,noheader,nounits"]).strip())
+            if u < 300: break
+        except Exception: pass
+        time.sleep(2)
+
+def log_off(log):
+    try: return os.path.getsize(log)
+    except OSError: return 0
+
+def log_since(log, off):
+    with open(log, "rb") as f:
+        f.seek(off); return f.read().decode("utf-8", "replace")
+
+def case(log, jsonl, tag, text, max_tokens):
+    off = log_off(log)
+    body = {"model": "ora", "messages": [{"role": "user", "content": text}],
+            "temperature": 0, "max_tokens": max_tokens, "reasoning_effort": "off", "stream": False}
+    req = urllib.request.Request(BASE + "/v1/chat/completions", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json", "Authorization": "Bearer " + KEY})
+    t0 = time.time(); err = ""; r = {}
+    try:
+        with urllib.request.urlopen(req, timeout=2400) as resp: r = json.loads(resp.read().decode())
+    except Exception as e: err = str(e)
+    wall = time.time() - t0
+    time.sleep(0.6)
+    lg = log_since(log, off)
+    m = LINE.search(lg); kv = KVLINE.findall(lg)
+    content = ((r.get("choices") or [{}])[0].get("message", {}).get("content") or "")
+    rec = {"tag": tag, "wall_s": round(wall, 2), "error": err, "usage": r.get("usage", {}),
+           "content_head": content[:200]}
+    if m:
+        g = m.groups()
+        rec.update(prompt_n=int(g[0]), reused=int(g[1]), read=int(g[2]), pp_ms=int(g[3]),
+                   pp=float(g[4]), gen_n=int(g[5]), gen_ms=int(g[6]), tg=float(g[7]),
+                   draft_acc=int(g[8]), draft_n=int(g[9]), ttft_s=round(int(g[3])/1000, 3))
+    if kv:
+        rec["kv_hit_pct"] = float(kv[-1][0]); rec["kv_ram_mib"] = float(kv[-1][2])
+    rec["needle_ok"] = ("7492813" in content) if "needle" in tag else None
+    with open(jsonl, "a") as f: f.write(json.dumps(rec) + "\n")
+    print(f"== {tag} wall={wall:.1f}s prompt_n={rec.get('prompt_n')} pp={rec.get('pp')} "
+          f"tg={rec.get('tg')} kv_hit={rec.get('kv_hit_pct')} needle={rec.get('needle_ok')} err={err[:60]}", flush=True)
+    return rec
+
+PP_DEPTHS = [4096, 32768, 131072, 262144, 524288, 983040]
+NEEDLE_DEPTHS = [262144, 524288, 983040]
+ARMS = {"kvr16k": 16384, "kvr256k": 262144}
+ORDER = {1: ["kvr16k", "kvr256k"], 2: ["kvr256k", "kvr16k"]}
+
+def cases(log, jsonl, rnd):
+    case(log, jsonl, f"r{rnd}-warmup", "Reply with the single word: ready", 32)
+    for d in PP_DEPTHS:
+        case(log, jsonl, f"r{rnd}-pp{d}", filler(d) + "\nReply with: OK", 16)
+    for d in NEEDLE_DEPTHS:
+        case(log, jsonl, f"r{rnd}-needle{d}", needle(d), 64)
+
+if __name__ == "__main__":
+    for rnd in (1, 2):
+        for name in ORDER[rnd]:
+            proc, log, bs = boot(name, ARMS[name], f"r{rnd}")
+            jsonl = f"{R}/receipts-{name}-r{rnd}.jsonl"
+            print(f"===== ORA-1M round {rnd} arm {name} kv-resident={ARMS[name]} (boot {bs:.0f}s) =====", flush=True)
+            try:
+                cases(log, jsonl, rnd)
+            finally:
+                stop(proc)
+    print("ORA-1M-KVR DONE", flush=True)

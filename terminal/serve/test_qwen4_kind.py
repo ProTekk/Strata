@@ -462,6 +462,37 @@ class StrataServe(unittest.TestCase):
         self.assertIn("--native-dense-gguf", args)                      # the generic start, as before
         self.assertIn("--max-context", args)
 
+    def test_the_gen_keys(self):
+        keys = server.StrataEngine.sampling_keys({"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.1, "presence_penalty": 1.5, "seed": 3}, q4s=True)
+        self.assertEqual(keys, " temperature=0.7 top_p=0.8 top_k=20 min_p=0.1 penalty_present=1.5 penalty_last_n=64 seed=3")
+        self.assertEqual(server.StrataEngine.sampling_keys({"top_k": 500}, q4s=True), " top_k=64")
+        self.assertEqual(server.StrataEngine.sampling_keys({"temperature": 0, "top_p": 1.0, "repetition_penalty": 1.0, "presence_penalty": 0.0}, q4s=True), "")
+        keys = server.StrataEngine.sampling_keys({"repetition_penalty": 1.1, "frequency_penalty": 0.2, "penalty_last_n": 128}, q4s=True)
+        self.assertEqual(keys, " penalty_repeat=1.1 penalty_freq=0.2 penalty_last_n=128")
+        noisy = {"temperature": 1.0, "logprobs": 3, "logit_bias": {"1": 2}, "strata_checkpoint": False, "strata_prefix": {"tokens": 4},
+                 "experimental_speed_projection": True, "strata_img_keys": ["ab"]}
+        keys = server.StrataEngine.sampling_keys(noisy, q4s=True)
+        for banned in ("hold", "logprobs", "image", "loop", "pin=", "ckpt", "img_keys", "bias"):
+            self.assertNotIn(banned, keys, banned)
+        self.assertEqual(keys, " temperature=1.0 cvec=1")   # the per-request control-vector toggle rides q4s too
+        self.assertEqual(server.StrataEngine.sampling_keys({"experimental_speed_projection": False}, q4s=True), " cvec=0")
+        self.assertEqual(server.StrataEngine.sampling_keys({}, q4s=True), "")   # absent = engine default (on)
+        self.assertEqual(server.StrataEngine.sampling_keys({"loop_passes": 1}, q4s=True), " loop_passes=1")             # the Loop's keys (INT #48; _run sends them only to an engine whose INFO says loop_passes)
+        self.assertEqual(server.StrataEngine.sampling_keys({"loop_passes": 2, "loop_cd_omega": 0.5, "loop_cd_thinking": True}, q4s=True), " loop_passes=2 loop_cd_omega=0.5 loop_cd_thinking=1")
+        old = server.StrataEngine.sampling_keys({"temperature": 0.7, "min_p": 0.1, "presence_penalty": 1.5})                  # the generic branch is unchanged
+        self.assertIn("min_p=0.1", old)
+        self.assertEqual(server.StrataEngine.sampling_keys({"temperature": 0.7, "top_p": 0.5, "min_p": 0.1}, ling32=True), " temperature=0.7 top_p=0.5")
+
+    def test_logprobs_and_logit_bias_are_refused_for_this_engine_only(self):
+        eng = mock.Mock(q4s_engine=True, ling32_engine=False, hy4_engine=False, inkling_engine=False, split_engine=False)
+        with self.assertRaises(ValueError):
+            K.refuse(eng, {"logprobs": True, "top_logprobs": 2})
+        with self.assertRaises(ValueError):
+            K.refuse(eng, {"logit_bias": {"5": 1}})
+        K.refuse(eng, {"min_p": 0.1, "presence_penalty": 1.5})                     # these pass
+        other = mock.Mock(q4s_engine=False)
+        K.refuse(other, {"logprobs": True, "top_logprobs": 2})                       # not this engine: the others' own rules apply
+
 
 class WddmReserve(unittest.TestCase):
     """ELASTIC's RTX 5070 run: the engine's default reserve of 640 MB lets the display driver page when another app takes about 1.4 GB (prompt reading 3.5 s -> 29-44 s).  On a Windows display card

@@ -6,8 +6,16 @@ with warm cache). Stdlib only."""
 import ctypes, os
 libc = ctypes.CDLL("libc.so.6", use_errno=True)
 roots = ["/home/jacob/models/qwen4-abli",
+         "/home/jacob/models/qwen4-ora",
+         "/home/jacob/models/qwen4-gsq",
+         "/home/jacob/models/qwen4-ud-iq4xs-hui",
          "/home/jacob/Strata-data/packs/qwen4-orca-trunk40",
-         "/home/jacob/Strata-data/mtp/orca-rt-q4_0-dvocab"]
+         "/home/jacob/Strata-data/packs/qwen4-ora-3p5",
+         "/home/jacob/Strata-data/packs/qwen4-gsq-iq3xxs",
+         "/home/jacob/Strata-data/packs/qwen4-ud-iq4xs-hui",
+         "/home/jacob/Strata-data/mtp/orca-rt-q4_0-dvocab",
+         "/home/jacob/models/qwen4-selfforge-q4",
+         "/home/jacob/Strata-data/packs/qwen4-selfforge-q4"]
 n = 0
 for root in roots:
     for dp, _, files in os.walk(root):

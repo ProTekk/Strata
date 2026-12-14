@@ -1,0 +1,198 @@
+draft_policy_test
+  no proposal: the MTP window                                        ok
+  rejected short-match drafts: their rate falls below 0.15           ok
+  rejected short-match drafts: no longer taken                       ok
+  accepted long-match drafts: their rate rises above 0.9             ok
+  accepted long matches: the full lookup window is taken             ok
+  buckets are separate: short matches still not taken                ok
+  never beyond the window cap                                        ok
+  a mediocre lookup does not replace a strong MTP window             ok
+  an unmeasured size is probed for a confident lookup                ok
+  after the probes, the measured cost decides                        ok
+  a stale wide size is tried again within a few hundred rounds       ok
+  chain: cheap rows, always accepted -> all 3 chained                ok
+  chain: dear rows, never accepted -> none                           ok
+  chain: nothing proposed / no room -> none                          ok
+  chain: the profitable shorter chain initially wins                 ok
+  chain: stale full size is re-probed despite a profitable shorter chain ok
+  chain: stale re-probes retain the MTP confidence gate              ok
+  gated: a frozen copy probes the guessed size every round           ok
+  gated: committed outcomes end the probes after kProbes rounds of the size ok
+  gated: committed outcomes leave the measured costs alone           ok
+  delayed: cheap inherited costs take the full lookup                ok
+  delayed: a time is held while its counters can still be drawn      ok
+  delayed: applied once the committed position passes its last counter ok
+  delayed: dear measured times shorten the lookup window             ok
+  delayed: a held time does not count as another probe               ok
+  sizes: a full 16-token lookup window when it pays                  ok
+  sizes: a 10-token proposal takes the 8-token size                  ok
+  sizes: never a size outside the mask                               ok
+  sizes: a disabled size falls back to the next one                  ok
+  sizes: fit() finds the largest allowed size                        ok
+  sizes: a chained window's total is an allowed size                 ok
+  fixed: only the policy given a table is fixed                      ok
+  fixed: different round times, the same windows, chains and kept drafts ok
+  fixed: the table is never replaced by a measurement                ok
+  no table: the measured costs follow the round times                ok
+  fixed: defer_cost / apply_costs leave the table alone              ok
+  no table: the unmeasured size is probed (as before)                ok
+  fixed: no first-use probe; the table decides                       ok
+  fixed: set after measuring, the table replaces the measured cost   ok
+  learner: the table runs to the largest size seen                   ok
+  learner: trimmed means of the measured sizes                       ok
+  learner: an unseen size between two measured ones is linear in the size ok
+  learner: sizes between are ordered                                 ok
+  learner: a bucket with no rounds has no table                      ok
+  learner: ready only after the given number of rounds               ok
+  learner: a clean stretch is not disturbed                          ok
+  learner: a drift between the halves is a disturbance               ok
+  learner: many spikes are a disturbance                             ok
+  learner: a wider window cheaper than a narrower one is a disturbance ok
+  learning off: nothing is collected                                 ok
+  learning on: observe, observe_chain and held times are collected   ok
+  fit: the well-sampled sizes are their trimmed means                ok
+  fit: 4 rows (2 samples) lie between its neighbours, not at its own 22.62 ok
+  fit: all 4,006 rounds of the fixture were fresh                    ok
+  fit: 4 and 5 rows above the measured sizes continue the line through 2 and 3 rows (8 samples of 5 rows are not trusted) ok
+  fit: the table never falls from one size to the next               ok
+  busy age: late rounds are counted and not kept                     ok
+  busy age: the table is the fast state (5 rows against 3 rows 1.31, not 1.37 of the late rounds) ok
+  busy age: an unknown age (none given) is kept                      ok
+  ready: 900 fresh rounds and nothing else is not ready              ok
+  ready: late rounds below 3 x the quota do not end a short stretch  ok
+  ready: 330 fresh + 2,000 late rounds (under 3 x the quota) is not ready ok
+  ready: one burst that never paused ends after 3 x the quota, with the table of its first seconds ok
+  ready: under a fifth of the quota kept is never ready              ok
+  pooled: 0.7 % between early and late rounds is no state effect     ok
+  pooled: the table uses every round (3 rows from 108 samples)       ok
+  pooled: ready after the quota of rounds of any age                 ok
+  state effect: 16 % between early and late rounds is one            ok
+  policy: a round is kept by the busy age it ran at                  ok
+  policy: a held time keeps the busy age of its round                ok
+  file: written, its folder made                                     ok
+  file: read back with its key, every bucket as written              ok
+  file: another key is not loaded                                    ok
+  file: a missing file is not loaded                                 ok
+  file: a cut-short file (no end line) is not loaded                 ok
+  file: a malformed table is not loaded                              ok
+  file: a bad file is replaced whole                                 ok
+  file: no temporary file is left                                    ok
+  file: no share written, none read                                  ok
+  file: the CPU prompt share is stored and read back with the table  ok
+  file: a share outside 0..1 is not loaded                           ok
+  file: a file from before the PCIe share loads, with no PCIe share  ok
+  file: the PCIe share is stored and read back with the table and the prompt share ok
+  file: a PCIe share outside 0..1 is not loaded                      ok
+  file: a malformed PCIe share is not loaded                         ok
+  file: a version 1 table is not loaded (learned again)              ok
+  file: a half-written temporary file beside a missing table is not a table ok
+  file: the next write replaces the leftover temporary file and the table loads ok
+  sizes: 6 rounds of 4 rows (143 ms, above the line's 129) count by their median ok
+  sizes: 2 rounds of 2 rows are filled in linearly                   ok
+  sizes: 5 and 6 rows continue the steeper measured slope (32 ms a row), not the first segment's 18 ok
+  sizes: a handful of rounds 5x above the trend (a stall) is not a measurement ok
+  sizes: a size above the measured ones never costs less than the last slope says ok
+  sizes: upto adds nothing below the largest size seen, and an empty bucket stays empty ok
+  explore: nothing is forced in the first rounds of a stretch        ok
+  explore: after the first rounds the smallest size with few samples is taken, if a proposal reaches it ok
+  explore: a proposal of one draft reaches 2 rows only               ok
+  explore: the forced rounds stop at the stretch's budget            ok
+  explore: nothing is forced once the budget is spent                ok
+  explore: a size is forced at most kExplorePerSize times            ok
+  explore: a new stretch starts with a new budget                    ok
+  explore: not while learning is off, and not once the costs are fixed ok
+  explore: a size no proposal reaches is filled in above the measured ones ok
+  window: the smallest unmeasured size is run, not the one the round already has ok
+  window: a size with samples (3 rows) is skipped, the next unmeasured one is run ok
+  window: a cap of one row leaves nothing to run                     ok
+  window: nothing while learning is off                              ok
+  window: a round without a proposal can time a lookup-type size, only while learning ok
+  gate: a late round is not forced when the stretch has a state effect ok
+  gate: a fresh round is                                             ok
+  gate: a late round is forced when the stretch shows no state effect ok
+  gate: a late round is not forced while the stretch cannot tell yet ok
+  pad: without pad_cap a proposal of one draft never makes a longer window ok
+  pad: with pad_cap the smallest unmeasured size is run, 2 filler rows past the proposal ok
+  pad: a forced round feeds the learner and no lookup statistic      ok
+  pad: the next unmeasured size follows once one has its samples     ok
+  pad: a pad_cap of one draft makes no filler                        ok
+  median: the 16th round marks the size real                         ok
+  median: one cold round among 16 does not move the real price       ok
+  median: sixteen rounds of two values: the mean of the two middle ones ok
+  median file: written                                               ok
+  median file: read back                                             ok
+  median file: the kept rounds come back with their count and sum    ok
+  median file: a line without rounds keeps only n and sum (the mean decides) ok
+  guard: the used table never costs less for more rows               ok
+  guard: the 20 ms 2-row outlier is lowered to the next real price, not raised into every larger size ok
+  guard: the 1-row price is untouched                                ok
+  guard: an unreached 4 rows above the real 5 rows is lowered to it  ok
+  guard: IQ3_S 4 rows 28.31 is lowered to the real 5 rows 25.00      ok
+  guard: a real price is kept against a guessed larger size, which is lifted to it ok
+  calib: a table with uncalibrated sizes is held back: live costs, nothing collected yet ok
+  calib: while held back, picks and costs equal those of a policy without a table (the live cost follows the rounds) ok
+  calib: 15 real rounds are kept, nothing replaced                   ok
+  calib: the 16th real round marks the size real; the file keeps the learned cost beside it ok
+  calib: one real size is not enough: the table stays held back      ok
+  calib: with the last size calibrated the table is used             ok
+  calib: the real costs decide                                       ok
+  calib: a real size never changes again                             ok
+  calib: a start with one real round of a size writes the file       ok
+  calib: a start with one real round of a size writes the file       ok
+  calib: a start with one real round of a size writes the file       ok
+  calib: a start with one real round of a size writes the file       ok
+  calib: a start with one real round of a size writes the file       ok
+  calib: a start with one real round of a size writes the file       ok
+  calib: a start with one real round of a size writes the file       ok
+  calib: a start with one real round of a size writes the file       ok
+  calib: a start with one real round of a size writes the file       ok
+  calib: a start with one real round of a size writes the file       ok
+  calib: a start with one real round of a size writes the file       ok
+  calib: a start with one real round of a size writes the file       ok
+  calib: a start with one real round of a size writes the file       ok
+  calib: a start with one real round of a size writes the file       ok
+  calib: a start with one real round of a size writes the file       ok
+  calib: a start with one real round of a size writes the file       ok
+  calib: 16 starts of one round each calibrate the size              ok
+  calib: a restart with sizes still uncalibrated keeps the table held back ok
+  calib: a start from a fully calibrated file uses the table at the real costs ok
+  budget: held back before the last request of the budget            ok
+  budget: after kCalibReqs requests the table is used, calibration goes on ok
+  budget: real sizes at their real cost, sizes not reached at learned x the mean ratio, size 1 at its learned cost ok
+  budget: a start after the budget uses the table at once, same prices ok
+  budget: in use, a size with its own kCalibN rounds becomes real    ok
+  passive: held from the first request, no learning                  ok
+  passive: picks and costs equal a policy without a table, no forced window ok
+  passive: the file has no table yet, one request counted            ok
+  passive: rounds late in a busy run are not counted; the first round of a size has no live cost to clamp to ok
+  passive: file written                                              ok
+  passive: a file with no table reads back                           ok
+  passive: the size is real after 16 own rounds across a restart     ok
+  passive: every size real: the table takes over, the file has a table ok
+  passive: the real costs decide, the file keeps them as the table   ok
+  passive: after kCalibReqs requests the table takes over            ok
+  passive: real size 2 at its real cost, size 4 at its live cost, size 3 (never measured) at the policy's prior ok
+  passive: after the take-over a size still collects and becomes real at 16 own rounds (its price the median: 5 rounds of 19.9, 11 of 20.1) ok
+  calib file: written                                                ok
+  calib file: state, real marks, real costs and collected rounds come back ok
+  calib: with a state effect only fresh rounds are counted           ok
+  calib: rounds far above the learned cost are dropped               ok
+  calib: one real size does not bring the table into use             ok
+  learn (a): a request of the learning stretch starts a new busy run, however close ok
+  learn (a): without the learning stretch the rule is the 0.5 s pause as before ok
+  learn (a): back to back, one busy run: fresh rounds stay at the first seconds, the stretch never finishes (the batch 15 behaviour) ok
+  learn (a): back to back, a busy run per request: the stretch finishes ok
+  learn (b): every size of the stretch's table is marked real, its cost rounded to the file's 3 decimals ok
+  learn (b): the marks and the costs survive the file                ok
+  learn (b): the next start uses the table at once (no holding, no calibration) ok
+  learn (b): rounds of the next start never ask for the file to be rewritten ok
+  learn (b): a table without marks is still held back (the passive path is unchanged) ok
+  ramp: a long verbatim match takes the widest window at once        ok
+  ramp: full accept keeps the wide window                            ok
+  ramp: a bad round halves the window (floor 8)                      ok
+  ramp: full accept restores the wide window                         ok
+  ramp: a short proposal never overreaches                           ok
+  ramp: short matches decide exactly as the cost policy              ok
+  ramp: no proposal unchanged                                        ok
+PASS
+TEST_EXIT=0

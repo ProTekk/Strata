@@ -443,7 +443,7 @@ bool PeerExperts::launch_window(int par, int64_t lb, int64_t le, int T, int k, u
             strata::kernels::quantize_q8_1_rows(cur_x, n, H, d_q8_, s);
         }
 
-        auto L = strata::kernels::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff);
+        auto L = strata::kernels::native_expert_layout(f.gu_type, f.up_type, f.d_type, f.n_embd, f.n_ff);
         if (f.had_d) { L.had_block = f.had_block; L.d_signs = d_sh_; }
         strata::kernels::native_expert_grouped(
             L, pl->ptr, pl->start, pl->count, pl->dst, pl->tok,

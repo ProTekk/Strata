@@ -386,8 +386,9 @@ bool kq512_ok(int type, bool direct) {
 }
 }  // namespace
 
-bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err) {
+bool native_fmt(int gu_type, int up_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err) {
     init_once();
+    if (up_type <= 0) up_type = gu_type;   // a uniform layer: callers pass one type twice
 #if defined(STRATA_HAVE_Q4S)
     // Q4S (.strata v1.1/v1.2 per-expert S_K + FWHT-128 float activations): synthetic type id kNativeTypeQ4s (150),
     // bypassing ggml type tables (like tq_supported). Per-expert codes and offsets live in Q4sBlobHeader; the rows are
@@ -420,19 +421,27 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
     // The trellis types (Gyro, ggml types 144-146) are not in a ggml built from upstream (and an upstream ggml indexes its
     // type table by the id, so asking it about 144 reads past the table): their geometry and activation format (Q8_0)
     // are known here, and their rows run on tq_cpu.hpp.
-    const bool tq_g = tq_supported(gu_type), tq_d = tq_supported(d_type);
+    const bool tq_g = tq_supported(gu_type), tq_u = tq_supported(up_type), tq_d = tq_supported(d_type);
     const Tr tg = tq_g ? Tr{} : traits(gu_type);
+    const Tr tu = tq_u ? Tr{} : traits(up_type);
     const Tr td = tq_d ? Tr{} : traits(d_type);
-    if ((!tq_g && !tg.has_dot()) || (!tq_d && !td.has_dot())) {
-        err = "native experts: " STRATA_POOL_LIB " has no dot product for type " + std::to_string(!tq_g && !tg.has_dot() ? gu_type : d_type);
+    if ((!tq_g && !tg.has_dot()) || (!tq_u && !tu.has_dot()) || (!tq_d && !td.has_dot())) {
+        err = "native experts: " STRATA_POOL_LIB " has no dot product for type " +
+              std::to_string(!tq_g && !tg.has_dot() ? gu_type : (!tq_u && !tu.has_dot() ? up_type : d_type));
         return false;
     }
     const int vdt_g = tq_g ? kTQ8_0 : tg.vec_dot_type;
+    const int vdt_u = tq_u ? kTQ8_0 : tu.vec_dot_type;
     const int vdt_d = tq_d ? kTQ8_0 : td.vec_dot_type;
     const Tr ag = traits(vdt_g);
     const Tr ad = traits(vdt_d);
     if (!ag.has_from_float() || !ad.has_from_float()) {
         err = "native experts: " STRATA_POOL_LIB " cannot quantize an activation for this layer";
+        return false;
+    }
+    // One activation buffer feeds both the gate and the up dot: a mixed layer's two types must share the act format
+    if (up_type != gu_type && vdt_u != vdt_g) {
+        err = "native experts: mixed gate/up types with different activation formats are not supported";
         return false;
     }
     const int64_t b_g = tq_g ? kTqBlock : (int64_t) blck_size_of(gu_type);
@@ -453,10 +462,16 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
     f.d_act = (int) vdt_d;
     f.n_embd = n_embd;
     f.n_ff = n_ff;
+    if (up_type != gu_type && (gu_type == kNvfp4Type || up_type == kNvfp4Type)) {
+        err = "native experts: a mixed NVFP4 gate/up layer is not supported";
+        return false;
+    }
+    f.up_type = up_type;
     f.gu_row = tq_g ? (size_t) (n_embd / kTqBlock) * tq_block_bytes(gu_type) : row_size_of(gu_type, n_embd);
+    f.up_row = tq_u ? (size_t) (n_embd / kTqBlock) * tq_block_bytes(up_type) : row_size_of(up_type, n_embd);
     f.d_row = tq_d ? (size_t) (n_ff / kTqBlock) * tq_block_bytes(d_type) : row_size_of(d_type, n_ff);
     f.up_off = f.gu_row * (size_t) n_ff;
-    f.down_off = 2 * f.up_off;
+    f.down_off = f.up_off + f.up_row * (size_t) n_ff;
     f.bytes = f.down_off + f.d_row * (size_t) n_embd;
     // NVFP4 in any projection: one scale tail per blob; a mixed expert (e.g. NVFP4 gate/up + Q8_0 down) has 1.0 for
     // the other projection's scale (tools/iq_pack.py), so every path below multiplies by the tail unconditionally
@@ -665,6 +680,26 @@ int native_gu_mt_min(int gu_type) {
 template <NativeArithmetic Arithmetic>
 void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* const* act, int nt, float* const* ff,
                     int r0, int r1) {
+    // v6 mixed gate/up (the pack's quant gave the two roles different types): the fused per-type kernels
+    // below decode BOTH roles as one type, so a mixed layer takes the generic per-role dots instead --
+    // gate rows on gu_type's dot at gu_row's stride, up rows on up_type's dot at up_row's stride from
+    // up_off.  The per-token dot is window-invariant by construction (no #152 rule).  NVFP4 tails, x4
+    // and prefetch stay off here; native_fmt validated the two types share the activation format.
+    if (f.up_type != f.gu_type) {
+        const Tr dg = traits(f.gu_type), du = traits(f.up_type);
+        const int n = (int) f.n_embd;
+        for (int r = r0; r < r1; ++r) {
+            const uint8_t* gr = blob + (size_t) r * f.gu_row;
+            const uint8_t* ur = blob + f.up_off + (size_t) r * f.up_row;
+            for (int t = 0; t < nt; ++t) {
+                float g = 0.f, u = 0.f;
+                dg.dot(n, &g, gr, act[t]);
+                du.dot(n, &u, ur, act[t]);
+                ff[t][r] = (g / (1.f + std::exp(-g))) * u;
+            }
+        }
+        return;
+    }
 #if defined(STRATA_HAVE_Q4S)
     if (f.gu_type == strata::core::kNativeTypeQ4s) {   // a blob with its 256-B Q4S header in front (q4s_cpu.cpp)
         strata::core::Q4sBlobHeader hdr{};

@@ -68,11 +68,12 @@ int check_blob(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, int se
     int failures = 0;
     // (a) the float reference
     const auto* tg = ggml_get_type_traits((ggml_type) f.gu_type);
+    const auto* tu = ggml_get_type_traits((ggml_type) (f.up_type > 0 ? f.up_type : f.gu_type));
     const auto* td = ggml_get_type_traits((ggml_type) f.d_type);
     std::vector<float> G((size_t) FF * H), U((size_t) FF * H), D((size_t) H * FF);
     for (int64_t r = 0; r < FF; ++r) {
         tg->to_float(blob.data() + r * f.gu_row, G.data() + r * H, H);
-        tg->to_float(blob.data() + f.up_off + r * f.gu_row, U.data() + r * H, H);
+        tu->to_float(blob.data() + f.up_off + r * f.up_row, U.data() + r * H, H);   // v6: the up rows on their own type/stride
     }
     for (int64_t r = 0; r < H; ++r) td->to_float(blob.data() + f.down_off + r * f.d_row, D.data() + r * FF, FF);
     const std::vector<float> G_raw(G), U_raw(U), D_raw(D);
@@ -372,7 +373,7 @@ int check_blob(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, int se
     }
     // (c) the GPU: one group holding the NT entries
     {
-        auto L = strata::kernels::native_expert_layout(f.gu_type, f.d_type, H, FF);
+        auto L = strata::kernels::native_expert_layout(f.gu_type, f.up_type, f.d_type, H, FF);
         if (f.had_d) { L.had_block = f.had_block; L.d_signs = strata::kernels::hadamard_device_signs(f.d_signs, (int) FF); }
         void *dblob, *dx, *dxq, *dscr;
         float* dout;
@@ -520,7 +521,7 @@ int check_blob(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, int se
 // every call reads cold weights.  Prints microseconds per native_expert_grouped call and the weight GB/s it implies.
 void bench_decode(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, const std::string& label, cudaStream_t s) {
     constexpr int POOL = 64, TOP = 10, ITERS = 200;
-    auto L = strata::kernels::native_expert_layout(f.gu_type, f.d_type, H, FF);
+    auto L = strata::kernels::native_expert_layout(f.gu_type, f.up_type, f.d_type, H, FF);
     uint8_t* dpool = nullptr;
     if (cudaMalloc((void**) &dpool, (size_t) POOL * blob.size()) != cudaSuccess) { std::printf("%s: bench: no memory\n", label.c_str()); return; }
     for (int i = 0; i < POOL; ++i) cudaMemcpy(dpool + (size_t) i * blob.size(), blob.data(), blob.size(), cudaMemcpyHostToDevice);
@@ -622,7 +623,7 @@ std::vector<uint8_t> synthetic_blob(const cpu::NativeFmt& f, int seed) {
                             ggml_quantize_requires_imatrix((ggml_type) type) ? imatrix.data() : nullptr);
     };
     quant(f.gu_type, FF, H, blob.data());
-    quant(f.gu_type, FF, H, blob.data() + f.up_off);
+    quant(f.up_type, FF, H, blob.data() + f.up_off);   // v6: the up rows may carry another type
     quant(f.d_type, H, FF, blob.data() + f.down_off);
     if (f.tail_off) {   // NVFP4's {s_gate, s_up, s_down, 0}: non-unit for an NVFP4 projection, 1.0 for another format
         const bool g4 = f.gu_type == 40, d4 = f.d_type == 40;
@@ -859,9 +860,9 @@ int check_load(const char* pack, const char* gguf) {
     for (int64_t l = 0; l < (int64_t) lay.fmt.size(); ++l) {
         const auto& f = lay.fmt[(size_t) l];
         folded += f.had_gu && f.had_d;
-        if (!strata::kernels::native_expert_supported(f.gu_type, f.d_type, f.n_embd, f.n_ff))
+        if (!strata::kernels::native_expert_supported(f.gu_type, f.up_type, f.d_type, f.n_embd, f.n_ff))
             fail("layer " + std::to_string(l) + ": no GPU expert kernels for " + std::to_string(f.gu_type) + "/" +
-                 std::to_string(f.d_type));
+                 std::to_string(f.up_type) + "/" + std::to_string(f.d_type));
     }
     std::printf("  experts: native_experts.txt v%d, %zu layers (%s/%s ...), %.2f GiB; hadamard block %d, %d layers folded\n",
                 lay.version, lay.fmt.size(), ggml_type_name((ggml_type) lay.fmt[0].gu_type),
@@ -960,7 +961,19 @@ int main(int argc, char** argv) {
             const std::string arg = argv[i];
             if (arg == "--bench") continue;
             const size_t slash = arg.find('/');
-            const int gu = slash == std::string::npos ? -1 : type_of(arg.substr(0, slash));
+            // "GU/DOWN", where GU may be "GATE+UP" for a v6 mixed layer (the two roles' own types)
+            int gu = -1, up = -1;
+            if (slash != std::string::npos) {
+                const std::string gutok = arg.substr(0, slash);
+                const size_t plus = gutok.find('+');
+                if (plus == std::string::npos) {
+                    gu = type_of(gutok);
+                    up = gu;
+                } else {
+                    gu = type_of(gutok.substr(0, plus));
+                    up = type_of(gutok.substr(plus + 1));
+                }
+            }
             const int dn = slash == std::string::npos ? -1 : type_of(arg.substr(slash + 1));
             cpu::NativeFmt f;
             std::string err;
@@ -968,13 +981,13 @@ int main(int argc, char** argv) {
             // ggml (the MMQ overlay) has no traits for the trellis types (they sit above GGML_TYPE_COUNT), so the
             // check needs a ggml that carries them (a build with -DSTRATA_ORACLE_GGML_DIR=<the agention llama.cpp>): skip it
             // here with a message instead of reading past the type table.
-            if (gu >= (int) GGML_TYPE_COUNT || dn >= (int) GGML_TYPE_COUNT) {   // (ggml_type_name of an id past the table is not a null pointer: it reads past it)
+            if (gu >= (int) GGML_TYPE_COUNT || up >= (int) GGML_TYPE_COUNT || dn >= (int) GGML_TYPE_COUNT) {   // (ggml_type_name of an id past the table is not a null pointer: it reads past it)
                 std::printf("%s: skipped (this ggml has no trellis type traits: the check needs STRATA_ORACLE_GGML_DIR=<a "
                             "llama.cpp with the trellis types>)\n", arg.c_str());
                 continue;
             }
-            if (gu < 0 || dn < 0 || !cpu::native_fmt(gu, dn, H, FF, f, err) ||
-                !strata::kernels::native_expert_supported(gu, dn, H, FF)) {
+            if (gu < 0 || up < 0 || dn < 0 || !cpu::native_fmt(gu, up, dn, H, FF, f, err) ||
+                !strata::kernels::native_expert_supported(gu, up, dn, H, FF)) {
                 std::printf("%s: %s\n", arg.c_str(), err.empty() ? "not a pair the GPU expert kernels take" : err.c_str());
                 ++failures;
                 continue;
@@ -1006,12 +1019,13 @@ int main(int argc, char** argv) {
             if (!t[0] || !t[1] || !t[2]) { std::printf("layer %d: no expert tensors\n", l); ++failures; continue; }
             cpu::NativeFmt f;
             std::string err;
-            if (!cpu::native_fmt((int) t[0]->type, (int) t[2]->type, H, FF, f, err)) {
+            if (!cpu::native_fmt((int) t[0]->type, (int) t[1]->type, (int) t[2]->type, H, FF, f, err)) {
                 std::printf("layer %d: %s\n", l, err.c_str()); ++failures; continue;
             }
             std::vector<uint8_t> blob(f.bytes);
+            const size_t up_sec = (size_t) f.n_ff * f.up_row;   // v6: the up section strides on up_type's rows
             std::memcpy(blob.data(), data[0] + (size_t) E * f.up_off, f.up_off);
-            std::memcpy(blob.data() + f.up_off, data[1] + (size_t) E * f.up_off, f.up_off);
+            std::memcpy(blob.data() + f.up_off, data[1] + (size_t) E * up_sec, up_sec);
             std::memcpy(blob.data() + f.down_off, data[2] + (size_t) E * (f.bytes - f.down_off),
                         f.bytes - f.down_off);
             failures += check_blob(f, blob, l, "layer " + std::to_string(l), s);

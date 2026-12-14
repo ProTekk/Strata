@@ -38,13 +38,18 @@ void iq_embed_rows(int ggml_type, const void* table, size_t row_bytes, const int
 /// s_down, 0}; gate rows are scaled by s_gate and up rows by s_up (s_down goes on the down matrix: folded into up,
 /// the up weights would sit near 1e-8, deep in FP16's subnormals).
 void iq_dequant_gu_f16(int ggml_type, const void* gate, const void* up, int64_t n_ff, int64_t n_embd, uint16_t* dst,
-                       void* stream, const float* tail = nullptr);
+                       void* stream, const float* tail = nullptr, int up_type = -1);
 
 /// The layout of one native expert blob: [gate rows | up rows | down rows], raw GGUF blocks.
 struct NativeExpertLayout {
     int gu_type = -1, d_type = -1;
+    /// v6 packs: the up projection's own type when the packer gave gate and up different quant types
+    /// (Ora's allocation quants).  up_row then differs from gu_row and the two-type multi kernel
+    /// decodes each role on its own dot.  <= 0 means "same as gu_type" (v3-v5 semantics).
+    int up_type = -1;
     int64_t n_embd = 0, n_ff = 0;
-    size_t gu_row = 0, d_row = 0;       // bytes per row
+    size_t gu_row = 0, d_row = 0;       // bytes per row (gate / down)
+    size_t up_row = 0;                  // bytes per UP row (= gu_row unless up_type differs)
     size_t up_off = 0, down_off = 0;    // byte offsets inside the blob
     size_t bytes = 0;                   // the whole blob
     size_t tail_off = 0;                // NVFP4: {s_gate, s_up, s_down, 0} at the blob's end; 0 = none
@@ -55,7 +60,11 @@ struct NativeExpertLayout {
                                         // slot); set only by native_expert_layout_nib
     const float* d_signs = nullptr;
 };
-NativeExpertLayout native_expert_layout(int gu_type, int d_type, int64_t n_embd, int64_t n_ff);
+NativeExpertLayout native_expert_layout(int gu_type, int up_type, int d_type, int64_t n_embd, int64_t n_ff);
+/// Uniform-layer form: the up projection shares the gate's type (a v3-v5 pack).
+inline NativeExpertLayout native_expert_layout(int gu_type, int d_type, int64_t n_embd, int64_t n_ff) {
+    return native_expert_layout(gu_type, gu_type, d_type, n_embd, n_ff);
+}
 /// STRATA_EXPERT_NIBBLE: a converted VRAM slot - gate/up as 4-bit codes, scales and d (expert_nibble.hpp's layout:
 /// up_off = the up rows' codes, down_off = kGuBytes, bytes = the slot), the GGUF down rows after them.  IQ2_S /
 /// IQ3_XXS / IQ3_S at n_embd 2560, n_ff 640 only, and only in a build with the kernels (`native_expert_nib_supported`).
@@ -63,7 +72,11 @@ NativeExpertLayout native_expert_layout_nib(int gu_type, int d_type, int64_t n_e
 bool native_expert_nib_supported(int gu_type, int d_type, int64_t n_embd, int64_t n_ff) noexcept;
 /// Whether `native_expert_grouped` has kernels for this gate/up and down type pair at these dimensions, and the
 /// prompt path's dequantizer takes both (checked for every layer at startup, before anything is allocated).
-bool native_expert_supported(int gu_type, int d_type, int64_t n_embd, int64_t n_ff) noexcept;
+/// up_type <= 0 means the up projection shares the gate's type (a v3-v5 pack).
+bool native_expert_supported(int gu_type, int up_type, int d_type, int64_t n_embd, int64_t n_ff) noexcept;
+inline bool native_expert_supported(int gu_type, int d_type, int64_t n_embd, int64_t n_ff) noexcept {
+    return native_expert_supported(gu_type, gu_type, d_type, n_embd, n_ff);
+}
 
 /// Bytes of scratch `native_expert_grouped` needs for `cap_entries` entries.
 size_t native_expert_scratch_bytes(int64_t cap_entries, int64_t n_ff);
