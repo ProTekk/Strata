@@ -875,6 +875,8 @@ def is_strata_build(cfg: dict | None) -> bool:
     if qwen4_family.is_main_converted_config(cfg):
         return False
     build = qwen4_family.build_of_model_name(cfg.get("model_name")) or qwen4_family.build_of_file(qwen4_family.model_arg(cfg.get("args")))
+    if build is None and str(qwen4_family.model_arg(cfg.get("args")) or "").lower().endswith(".strata"):
+        build = qwen4_family.DEFAULT_BUILD   # a community .strata build (AtomicChat & co): not an official tier name, but a .strata on q4-lite IS this route — without this the config falls through to the GGUF/main-engine extra_args path and loses the sidecar (qwen4_mtp) flags
     if build not in qwen4_family.BUILDS:
         return False
     par = _requested_parallel([str(a) for a in (cfg.get("args") or [])], cfg) or 1
