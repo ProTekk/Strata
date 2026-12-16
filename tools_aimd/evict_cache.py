@@ -6,6 +6,7 @@ with warm cache). Stdlib only."""
 import ctypes, os
 libc = ctypes.CDLL("libc.so.6", use_errno=True)
 roots = ["/home/jacob/models/qwen4-abli",
+         "/home/jacob/models/qwen4-atomic-v6-q6",
          "/home/jacob/models/qwen4-ora",
          "/home/jacob/models/qwen4-gsq",
          "/home/jacob/models/qwen4-ud-iq4xs-hui",
