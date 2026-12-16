@@ -22,11 +22,13 @@
 #include "strata/kernels/q8_1_finite.hpp"
 #include "strata/kernels/attn_pre75_pipe.hpp"
 
-#if defined(__HIPCC__) || (defined(__CUDA_ARCH__) && (__CUDA_ARCH__ < 900))
+// Unconditional __restrict__: this macro used to branch on __CUDA_ARCH__ (<900 -> restrict), so
+// the host pass (no __CUDA_ARCH__) declared the kernel stub wrappers WITHOUT restrict while the
+// sm_86 device pass referenced them WITH it, and cudafe rejected every launch ("template-id ...
+// does not match any template declaration"). Both passes must expand it identically. The sm_86
+// device code is unchanged (it already saw __restrict__); only an sm90+ device pass would gain
+// the qualifier, and this tree builds sm_86.
 #define STRATA_PDL_RESTRICT_SM90 __restrict__
-#else
-#define STRATA_PDL_RESTRICT_SM90
-#endif
 #if defined(STRATA_HIP_GFX906)
 #include "strata/kernels/gfx_arch.hpp"
 #endif
@@ -529,7 +531,12 @@ static_assert(sizeof(QsaAttnSlotPtrs64) + 256 <= 3840, "kernel parameter budget"
 
 template <int MODE>
 __device__ __forceinline__ QsaAttnPools unpack_attn_slot(const QsaAttnSlotPtrs& x, memory::KvFormat storage) {
-    QsaAttnPools p{nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, x.pages
+    // Fully positional: the struct grew k_turbo/v_turbo ahead of page_table, so the old
+    // {nullptr x8, x.pages, false} bound x.pages to k_turbo. Every field gets an explicit
+    // initializer on purpose — `QsaAttnPools p{}` would run the fp8 NSDMI, which calls the
+    // host-only kv_fp8_enabled(), and device code cannot. Semantics as before: all pools null
+    // except the mode's own, page table from the slot, fp8 forced off on this path.
+    QsaAttnPools p{nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, x.pages
 #if defined(STRATA_KV_FP8)
                    , MODE == kKvModeFp8
 #endif
