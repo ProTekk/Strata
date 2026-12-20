@@ -3,6 +3,7 @@
 #include "strata/core/mtp.hpp"
 #include "strata/core/batch_wide_groups.hpp"
 #include "strata/core/mtp_geometry_error.hpp"
+#include <new>
 #include "strata/core/mtp_head_rule.hpp"
 #include "strata/core/mtp_indirect_contract.hpp"
 #include "strata/core/pin_budget.hpp"
@@ -344,6 +345,13 @@ MtpDrafter::~MtpDrafter() {
     void* hosts[] = {h_tok_, h_step_, h_pos_, h_row_, h_out_, h_prob_, h_top4_tok_, h_top4_prob_, h_force_, h_floor_, h_qsa_floor_,
                      h_bm_tok_, h_bm_step_, h_bm_pos_, h_bm_pos_kv_, h_bm_floor_, h_bm_out_, h_bm_prob_, h_bm_cascade_, h_bm_pools_, h_bm_R_src_};
     for (void* h : hosts) if (h) cudaFreeHost(h);
+}
+
+void MtpDrafter::free() {
+    // Destroy the loaded contents (every graph, buffer, weight and the K/V host copy the destructor releases),
+    // then reconstruct a fresh default object at the same address: load() runs on it again exactly as at boot.
+    this->~MtpDrafter();
+    new (this) MtpDrafter();
 }
 
 const float* MtpDrafter::f32(const char* name) const {

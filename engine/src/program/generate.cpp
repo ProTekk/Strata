@@ -10739,6 +10739,7 @@ int main(int argc, char** argv) {
     // Secure MTP's CUDA0 allocations before the large host arena is registered with both CUDA contexts.
     // In particular WDDM can refuse the draft weights after mapping tens of GiB of host pages.
     strata::core::MtpDrafter mtp;
+    int mtp_boot_max_t = strata::kernels::kVerifyNarrowT;   // the MTP's load window at boot (o.spec is capped later by DFlash2's card rule); DRAFT LOAD reuses it
 #if defined(STRATA_HAVE_DFLASH2)
     strata::core::Dflash2Drafter df2;   // --draft dflash2
     bool use_df2 = false;
@@ -10878,6 +10879,7 @@ int main(int argc, char** argv) {
                 (int) strata::kernels::kVerifyMaxT);
             if (bm_cap > 0) mtp.set_batch_slot_cap(bm_cap);
         }
+        mtp_boot_max_t = mtp_t;   // DRAFT LOAD (the picture swap) recreates the layer with this same window
         if (o.pipeline_windows >= 2) mtp.set_force_capture(true);
         if (!o.mtp.empty() && !o.mtp_window_given && strata::core::r9700_q4_draft_active()) {
             const char* ew = ::strata::program::RuntimeConfig::value("STRATA_R9700_Q4_MTP_WINDOW");
@@ -21739,6 +21741,16 @@ int main(int argc, char** argv) {
             if (!(o.batch > 0 && o.batch_groups > 1 && !stages.empty() && piped_mtp && ver.deferred_commit_on())) return false;
             return (o.batch / o.batch_groups) * pm_slot_rows() <= batch_max_t();
         }();
+        // The picture-encoder swap (ported from buun-llama-cpp's --mmproj-gpu-swap): between requests the drafter's
+        // VRAM goes to the separate strata-vision reader (DRAFT FREE) and comes back afterwards (DRAFT LOAD), so a
+        // resident-mode serve whose expert cache cannot shrink still reads pictures on the GPU.  Only the plain
+        // single-card, single-slot serve shape swaps: batch slots, a layer split, pipeline windows, the head alias,
+        // a peer card and the UBTree / overlap-context experiments bind the drafter into structures a between-request
+        // rebuild does not restore, so they refuse the command (the server falls back to its elastic/CPU reader path).
+        const bool draft_swap_ok = o.serve && !multi_gpu && stages.empty() && o.batch == 0 &&
+            o.pipeline_windows == 0 && !o.prefill_head_alias && !peer.valid() &&
+            std::getenv("STRATA_UBTREE") == nullptr && std::getenv("STRATA_DF2_OVERLAP_CTX") == nullptr;
+        bool draft_swapped = false;   // DRAFT FREE ran and DRAFT LOAD has not yet put the drafter back
         // what the server's Monitor tab shows (servers before 0.1.8 skip unknown lines until READY)
         {
             size_t free_b = 0, total_b = 0;
@@ -21775,7 +21787,7 @@ int main(int argc, char** argv) {
                         "mtp_max=%d lookup=%d vram_free_mib=%lld cvec=%s arena_mib=%lld pool_workers=%d pcie_frac=%.2f "
                         "spec_min_p=%.2f conversation_cache_mib=%lld conversation_cache_slots=%d "
                         "conversation_cache_min_free_mib=%lld conversation_cache_min_tokens=%lld "
-                        "tail_role_token=%lld vram_elastic=%d token_mask=2 "
+                        "tail_role_token=%lld vram_elastic=%d token_mask=2 draft_swap=%d "
 #ifdef STRATA_WITH_LOOP
                         "prefill_cap=%lld prefill_stages=%d stream_all_min=%lld prefill_pipe=%g%s%s engine=" STRATA_VERSION "\n",
 #else
@@ -21792,7 +21804,7 @@ int main(int argc, char** argv) {
                         pool.workers(), o.pcie_frac,
                         o.spec_min_p, (long long) o.conversation_cache_mib, o.conversation_cache_slots,
                         (long long) o.conversation_cache_min_free_mib, (long long) o.conversation_cache_min_tokens,
-                        (long long) o.tail_role_token, xcache.segmented() ? 1 : 0,
+                        (long long) o.tail_role_token, xcache.segmented() ? 1 : 0, draft_swap_ok ? 1 : 0,
                         // the prompt path: its chunk cap (the VRAM command's relend can lower it later), the stages a
                         // prompt flows through, the chunk size from which a chunk streams every expert, --prefill-pipe
                         (long long) o.prefill_chunk, sp.stage_count(),
@@ -22214,6 +22226,92 @@ int main(int argc, char** argv) {
                 p.first = (int32_t) std::max<int64_t>(0, live - std::max<int64_t>(k, 0));
                 p.first_now = -1;   // laid out again at the next loan
             }
+        };
+        // DRAFT FREE / DRAFT LOAD: the picture-encoder swap (see draft_swap_ok above).  Between requests the
+        // drafter's VRAM goes to the separate strata-vision reader and comes back afterwards.  Quiesce exactly
+        // as the VRAM command does (no batch window in flight, no prompt loan out, the verifier committed, the
+        // adaptive tier landed) before touching the drafter's graphs and buffers.
+        auto draft_quiesce = [&](std::string& e) -> bool {
+            for (const PfPart& p : pf_parts)
+                if (!p.lent.empty()) { e = "DRAFT: a prompt's loan is still out"; return false; }
+            if (!ver.wait_commit(e)) return false;
+            adapt_quiesce();
+            if (cudaDeviceSynchronize() != cudaSuccess) {
+                e = std::string("DRAFT: ") + cudaGetErrorString(cudaGetLastError());
+                return false;
+            }
+            return true;
+        };
+        auto draft_free = [&](std::string& e) -> int64_t {
+            if (draft_swapped) { e = "DRAFT: already swapped out"; return -1; }
+            if (!draft_swap_ok) { e = "DRAFT: this engine shape does not swap (needs one card, one slot, no pipeline/alias/batch/peer)"; return -1; }
+            if (!draft_quiesce(e)) return -1;
+            size_t free0 = 0, total0 = 0;
+            cudaMemGetInfo(&free0, &total0);
+            // the prompt path's ring room points AT the MTP experts block: drop it before the block goes away
+            sp.set_ring_room(0);
+            sp.set_ring_room_base(nullptr, 0);
+        #if defined(STRATA_HAVE_DFLASH2)
+            if (use_df2) df2.free();
+        #endif
+            if (!o.mtp.empty()) mtp.free();
+            cudaDeviceSynchronize();
+            size_t free1 = 0, total1 = 0;
+            cudaMemGetInfo(&free1, &total1);
+            draft_swapped = true;
+            return (int64_t) ((free1 - free0) >> 20);
+        };
+        // Recreate the drafter exactly as the serve start did: the same load window, the same trunk bindings,
+        // the same residency bias and (DFlash2) the same shared head, tap prepare and verifier tap config.
+        auto draft_reload = [&](std::string& e) -> bool {
+            if (!o.mtp.empty()) {
+                mtp.set_hnorm_per_stream(o.mtp_hnorm_stream);
+                mtp.set_q4(o.mtp_q4 == "all" || o.mtp_q4 == "proj", o.mtp_q4 == "all" || o.mtp_q4 == "head");
+                if (!o.mtp_draft_vocab.empty()) mtp.set_draft_vocab(o.mtp_draft_vocab);
+                if (!mtp.load(o.mtp, draft_geometry, ss, mtp_boot_max_t, e, o.mtp_window)) return false;
+                mtp.set_ple_session(&ss);
+                if (!mtp.bind(wt, &native_head, ver.final_R_all(), e)) return false;
+                if (thits.d_res != nullptr && std::getenv("STRATA_ROUTE_RESIDENT") != nullptr &&
+                    std::getenv("STRATA_ROUTE_RESIDENT_MTP") != nullptr && std::atoi(std::getenv("STRATA_ROUTE_RESIDENT_MTP")) != 0) {
+                    const float margin = (float) std::atof(std::getenv("STRATA_ROUTE_RESIDENT"));
+                    int lo = 6, hi = 9;
+                    if (const char* v = std::getenv("STRATA_ROUTE_RESIDENT_RANKS")) std::sscanf(v, "%d-%d", &lo, &hi);
+                    if (margin > 0.0f)
+                        mtp.set_route_resident(thits.d_res + (size_t) (g.n_layers - 1) * (size_t) g.n_expert, margin, lo, hi);
+                }
+            }
+        #if defined(STRATA_HAVE_DFLASH2)
+            if (use_df2) {
+                if (!df2.load(o.draft_model, 0, e)) return false;
+                df2.set_max_drafts((o.mtp_max_t > 0 ? std::min(o.mtp_max_t, o.spec) : o.spec) - 1);
+                df2_offer_head();   // after mtp.bind: the shared draft-head view (DF-05) when the bytes match
+                if (!df2.bind(wt, &native_head, df2_vocab_path(), e)) return false;
+                if (!df2.prepare(ver.tap_dev(), e)) return false;
+                ver.set_taps(df2.tap_layers(), o.draft_tap_block);
+                df2.reset();
+            }
+        #endif
+            return true;
+        };
+        auto draft_load = [&](std::string& e) -> bool {
+            if (!draft_swapped) { e = "DRAFT: not swapped out"; return false; }
+            if (!draft_quiesce(e)) return false;
+            // the reader process has exited; the driver may take a moment to hand its VRAM back - retry an
+            // allocation failure briefly, freeing any partial load between tries so nothing leaks
+            for (int attempt = 0; attempt < 12; ++attempt) {
+                e.clear();
+                if (draft_reload(e)) { draft_swapped = false; return true; }
+                const bool oom = e.find("fit") != std::string::npos || e.find("memory") != std::string::npos ||
+                                 e.find("VRAM") != std::string::npos || e.find("alloc") != std::string::npos;
+                if (!oom) break;
+        #if defined(STRATA_HAVE_DFLASH2)
+                if (use_df2) df2.free();
+        #endif
+                if (!o.mtp.empty()) mtp.free();
+                cudaDeviceSynchronize();
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            }
+            return false;
         };
         auto vram_command = [&](const std::string& cmd, std::string& e) -> bool {
             // Grammar (back-compat kept): `VRAM` = every card to start reserve; `VRAM <reserve_mib>` = every card;
@@ -26806,6 +26904,38 @@ int main(int argc, char** argv) {
                 if (batch_on()) verr = "VRAM: not while batch slots are decoding";
                 else vram_command(line, verr);
                 if (!verr.empty()) std::printf("ERR %s\n", verr.c_str());
+                std::fflush(stdout);
+                continue;
+            }
+            // DRAFT FREE / DRAFT LOAD: the picture-encoder swap, between requests (the server holds the turn while
+            // the separate image reader borrows the drafter's VRAM).  Answers DRAFT freed_mib=N kind=... /
+            // DRAFT loaded=1 kind=... ms=N, or ERR <reason> (the drafter is left as it was on a refusal).
+            if (line.rfind("DRAFT FREE", 0) == 0 || line.rfind("DRAFT LOAD", 0) == 0) {
+                if (batch_on()) {
+                    std::printf("ERR DRAFT: not while batch slots are decoding\n");
+                    std::fflush(stdout);
+                    continue;
+                }
+                const bool free_it = line.size() > 6 && line[6] == 'F';
+                const char* kind = (!o.mtp.empty() && use_df2) ? "both" : use_df2 ? "dflash2" : !o.mtp.empty() ? "mtp" : "none";
+                std::string derr;
+                if (free_it) {
+                    const int64_t freed = draft_free(derr);
+                    if (freed < 0) std::printf("ERR %s\n", derr.c_str());
+                    else std::printf("DRAFT freed_mib=%lld kind=%s\n", (long long) freed, kind);
+                } else {
+                    const auto t0 = Clock::now();
+                    if (!draft_load(derr)) std::printf("ERR %s\n", derr.c_str());
+                    else std::printf("DRAFT loaded=1 kind=%s ms=%.0f\n", kind,
+                                     std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+                }
+                std::fflush(stdout);
+                continue;
+            }
+            // a request must not run while the drafter is swapped out for the image reader: the decode path would
+            // read a freed drafter.  The server restores it (DRAFT LOAD) before any GEN; this is the backstop.
+            if (draft_swapped && (line.rfind("GEN", 0) == 0 || line.rfind("BGEN", 0) == 0)) {
+                std::printf("ERR the drafter is swapped out for the image encoder (DRAFT LOAD has not run)\n");
                 std::fflush(stdout);
                 continue;
             }

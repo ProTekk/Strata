@@ -1,6 +1,7 @@
 // src/core/dflash2.cpp - see include/strata/core/dflash2.hpp.
 #include "strata/core/dflash2.hpp"
 #include "strata/kernels/window_limits.hpp"
+#include <new>
 #include "strata/core/dflash2_attention_mode.hpp"
 #include "strata/core/geometry.hpp"
 #include "strata/core/kqp_amd.hpp"
@@ -221,6 +222,13 @@ Dflash2Drafter::~Dflash2Drafter() {
     if (ev_b_) cudaEventDestroy(ev_b_);
     free_ctx_batch();
     free_batch_work();
+}
+
+void Dflash2Drafter::free() {
+    // Release the pack, ring, buffers, graphs and host lineage log, then reconstruct a fresh default object at the
+    // same address so load() runs again exactly as at boot (the serve's DRAFT FREE / DRAFT LOAD picture swap).
+    this->~Dflash2Drafter();
+    new (this) Dflash2Drafter();
 }
 
 struct Dflash2Drafter::CtxBatch {

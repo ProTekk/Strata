@@ -1668,6 +1668,44 @@ class StrataEngine:
             return ""
         return f" pen_from={orig_len - 1}"
 
+    def draft_free(self, timeout: float = 60.0) -> dict:
+        """`DRAFT FREE` between requests (the caller holds the service's FIFO): the engine releases its drafter (the
+        MTP layer / DFlash2 pack) so the separate image reader can borrow that VRAM - the picture-encoder swap ported
+        from buun-llama-cpp's --mmproj-gpu-swap.  -> {freed_mib, kind}; raises ValueError with the engine's reason (the
+        shape does not swap, a prompt loan is out), EngineDied when it ended."""
+        with self._exclusive_control():
+            return self._draft_cmd("DRAFT FREE", timeout)
+
+    def draft_load(self, timeout: float = 120.0) -> dict:
+        """`DRAFT LOAD`: recreate the drafter after the image reader gave its VRAM back.  -> {loaded, kind, ms}."""
+        with self._exclusive_control():
+            return self._draft_cmd("DRAFT LOAD", timeout)
+
+    def _draft_cmd(self, cmd: str, timeout: float) -> dict:
+        if not self.alive() or self.proc is None:
+            raise EngineDied("the engine is not running")
+        self.proc.stdin.write(cmd + "\n")
+        self.proc.stdin.flush()
+        deadline = time.time() + timeout
+        while True:
+            try:
+                line = self.lines.get(timeout=max(0.1, deadline - time.time()))
+            except queue.Empty:
+                raise EngineDied(f"the engine did not answer {cmd}") from None
+            if line is None:
+                raise EngineDied("the engine ended")
+            line = line.strip()
+            if line.startswith("ERR"):
+                raise ValueError(line[4:].strip() or f"the engine refused {cmd}")
+            if line.startswith("DRAFT "):
+                out = {}
+                for kv in line.split()[1:]:
+                    k, _, v = kv.partition("=")
+                    out[k] = int(v) if v.lstrip("-").isdigit() else v
+                return out
+            if time.time() > deadline:
+                raise EngineDied(f"the engine did not answer {cmd}")
+
     @staticmethod
     def _penalty_keys(sampling: dict) -> str:
         keys = ""
@@ -3732,11 +3770,20 @@ class Vision:
         # first picture and stops after elastic_idle_s without one; while it runs, the engine's expert cache keeps
         # elastic_mib of VRAM free for it (Service._vision_up / _vision_idle_down)
         self.max_tokens = self.token_limit(cfg)
-        self.elastic = cfg.get("elastic") is True
+        # gpu_swap (the buun --mmproj-gpu-swap port): the reader is lazy like an elastic one, but the VRAM it borrows
+        # is the DRAFTER's (Service._vision_swap_up frees it with DRAFT FREE), not the expert cache's - so a
+        # resident-mode serve whose cache cannot shrink still reads pictures on the GPU.  Implies elastic.
+        self.gpu_swap = cfg.get("gpu_swap") is True and cfg.get("gpu") is True
+        self.elastic = cfg.get("elastic") is True or self.gpu_swap
         # A resident CPU reader has its own serialized encoder process and never changes GPU memory.
         # GPU and elastic readers must still take the engine turn before encoding or changing residency.
         self.requires_engine_turn = bool(cfg.get("gpu")) or self.elastic
         self.elastic_mib = self.elastic_ask_mib(cfg, self.max_tokens)
+        # The VRAM the gpu_swap reader needs to run on the GPU (the room gate in _vision_swap_up).  Default is the
+        # server's planning figure for the mtmd reader (reader_needs_mib, 1536 MiB at 1024 tokens).  Strata's OWN
+        # tower is lighter (~951 MiB measured at 1024 tokens): a config that pairs gpu_swap with it sets swap_need_mib
+        # to that real footprint plus a margin, so the drafter's freed VRAM is not refused for a reader that fits.
+        self.swap_need_mib = int(cfg.get("swap_need_mib") or reader_room.reader_needs_mib(self.max_tokens))
         self.elastic_idle_s = float(cfg.get("elastic_idle_s") or 120)
         if not lazy and not self.elastic:
             try:
@@ -5406,6 +5453,7 @@ class Service:
         self.vram_reserve = None                         # #533: the last POST /v1/vram reserve (None: the start's)
         self.vram_reserve_asked = False                  # a POST /v1/vram was made (vram_reserve None is then asked)
         self.vision_held = False                         # an elastic encoder holds VRAM the expert cache gave it
+        self.vision_swapped = False                      # a gpu_swap encoder holds VRAM the DRAFTER gave it (DRAFT FREE ran, DRAFT LOAD has not)
         self.vision_no_shrink = False                    # the engine said its cache never shrinks (no --vram-elastic)
         self.vision_no_shrink_said = False
         self.last_image_at = 0.0                         # when an image turn last ended (the elastic encoder's idle)
@@ -5984,6 +6032,9 @@ class Service:
         v = self.vision
         if not getattr(v, "elastic", False) or v.alive():
             return
+        if getattr(v, "gpu_swap", False) and self._can_draft_swap():
+            self._vision_swap_up()                       # borrow the drafter's VRAM, not the expert cache's
+            return
         if getattr(v, "cpu_only", False):               # a CPU reader needs no VRAM, so the cache is not asked
             t0 = time.time()
             try:
@@ -6074,10 +6125,97 @@ class Service:
             while True:
                 time.sleep(max(1.0, min(30.0, v.elastic_idle_s / 4)))
                 try:
-                    self._vision_idle_down()
+                    if getattr(v, "gpu_swap", False):
+                        # backstop: a swap left outstanding (a prepare that raised before its encode finally) is
+                        # restored here, under the turn so it never races a request's own restore
+                        if self.vision_swapped and self.fifo.acquire(blocking=False):
+                            try:
+                                self._vision_swap_restore()
+                            finally:
+                                self.fifo.release()
+                    else:
+                        self._vision_idle_down()
                 except Exception as e:                 # tried again at the next turn; the thread keeps running
                     print(f"[strata] images: stopping the idle image encoder: {e}", flush=True)
         threading.Thread(target=loop, daemon=True).start()
+
+    def _can_draft_swap(self) -> bool:
+        """The gpu_swap reader can borrow the drafter's VRAM: the engine advertises draft_swap=1 and is loaded, and
+        the reader is a GPU one (a CPU reader needs no VRAM, so there is nothing to swap for)."""
+        v = self.vision
+        return (v is not None and getattr(v, "gpu_swap", False) and not getattr(v, "cpu_only", False)
+                and self.loaded() and str((getattr(self.engine, "info", None) or {}).get("draft_swap")) == "1")
+
+    def _vision_swap_up(self):
+        """The gpu_swap image turn's start (the caller holds self.fifo): free the engine's drafter, then start the GPU
+        reader in the VRAM it gave back.  If even that is not enough room the picture is read on the CPU and the
+        drafter goes straight back (a CPU reader needs no VRAM).  The buun swap_mtp_to_mmproj_gpu equivalent."""
+        v = self.vision
+        if v is None:
+            return
+        t0 = time.time()
+        if not hasattr(self.engine, "draft_free"):
+            # an engine without the swap command: read as an elastic encoder would (the cache may make room, or the CPU reads)
+            self._vision_room_check(v, "")
+            try:
+                v.restart()
+            except Exception as e2:
+                raise EngineDied(f"the image encoder failed to start: {e2}") from e2
+            return
+        try:
+            out = self.engine.draft_free()
+        except ValueError as e:
+            # the engine refuses the swap (its shape does not support it, a loan is out): read as an elastic encoder would
+            print(f"[strata] images: the drafter swap is unavailable ({e}); starting the reader as an elastic one would", flush=True)
+            self._vision_room_check(v, "")
+            try:
+                v.restart()
+            except Exception as e2:
+                raise EngineDied(f"the image encoder failed to start: {e2}") from e2
+            return
+        self.vision_swapped = True
+        freed = out.get("freed_mib", 0)
+        time.sleep(0.3)        # the driver's free-VRAM counter shows the drafter's release a moment later (as the elastic path)
+        free = self.free_vram_mib()
+        need = getattr(v, "swap_need_mib", READER_NEEDS_MIB)
+        if free is not None and free < need and v.use_cpu():
+            print(f"[strata] images: the drafter gave {freed} MiB back but only {free} MiB is free and the GPU reader "
+                  f"needs about {need}: this picture is read on the CPU", flush=True)
+            self._vision_swap_restore()      # the drafter goes back; the CPU reader needs no VRAM
+        try:
+            v.restart()
+        except Exception as e:
+            self._vision_swap_restore()
+            raise EngineDied(f"the image encoder failed to start: {e}") from e
+        on_cpu = getattr(v, "on_cpu", False)
+        print(f"[strata] images: the drafter swapped out ({freed} MiB), the image encoder started in "
+              f"{time.time() - t0:.1f} s{', on the CPU' if on_cpu else ''}", flush=True)
+
+    def _vision_swap_restore(self):
+        """Put the drafter back and stop the gpu_swap reader (the caller holds self.fifo, or the idle thread acquired
+        it).  Idempotent: a no-op when no swap is outstanding.  The reader's VRAM comes back as its process exits; the
+        engine's DRAFT LOAD retries briefly if the driver has not handed it back yet.  The buun restore-guard
+        equivalent: the drafter returns even when the encode failed."""
+        if not self.vision_swapped:
+            return
+        self.vision_swapped = False
+        v = self.vision
+        try:
+            if v is not None and v.alive():
+                v.unload()
+        except Exception as e:
+            print(f"[strata] images: stopping the image encoder after the swap: {e}", flush=True)
+        if not self.loaded() or not hasattr(self.engine, "draft_load"):
+            return
+        try:
+            out = self.engine.draft_load()
+        except ValueError as e:
+            time.sleep(0.5)        # the driver may still hold the reader's pages: one more try
+            try:
+                out = self.engine.draft_load()
+            except (ValueError, EngineDied) as e2:
+                raise EngineDied(f"the drafter did not come back after the image swap: {e2}") from e2
+        print(f"[strata] images: the drafter swapped back in ({out.get('kind', '?')}, {out.get('ms', '?')} ms)", flush=True)
 
     def free_vram_mib(self) -> int | None:
         """Free VRAM on the engine's (first) GPU, from the backend's reader - NVML, the amdgpu sysfs files (#301) or
@@ -7161,6 +7299,7 @@ class Service:
                                else [self.vision.encode(src) for src in images])
                 finally:
                     self.last_image_at = time.time()
+                    self._vision_swap_restore()   # gpu_swap: the drafter goes back before this prompt's GEN (no-op otherwise)
                 # one <|image_pad|> per image -> one per image token.  Only the markers the template writes for an image
                 # (right after <|vision_start|>) are images: the same text inside a message (an agent reading these docs,
                 # #150) is kept as plain text, or it took an image's place and the counts no longer matched.
@@ -7789,6 +7928,7 @@ class Service:
                     # loaded engine has nothing to start, so it does not wait for the fifo at all
                     if not par:
                         self.ensure_loaded()
+                        self._vision_swap_restore()   # gpu_swap: never send GEN while the drafter is swapped out for the reader
                     elif not (self.loaded() and not self._vision_down()):
                         with self._inference_fifo(deadline, cancel):
                             self.ensure_loaded()

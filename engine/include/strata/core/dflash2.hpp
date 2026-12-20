@@ -47,6 +47,10 @@ public:
 
     Dflash2Drafter() = default;
     ~Dflash2Drafter();
+    /// Releases the pack, the ring, the buffers, the graphs and the host lineage log, returning the object to its
+    /// default (unloaded) state so load() can run again: the serve's picture-encoder swap (DRAFT FREE / DRAFT LOAD).
+    /// The address is unchanged (callbacks capturing it stay valid); the contents are reconstructed in place.
+    void free();
     Dflash2Drafter(const Dflash2Drafter&) = delete;
     Dflash2Drafter& operator=(const Dflash2Drafter&) = delete;
 

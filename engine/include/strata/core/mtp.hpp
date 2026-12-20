@@ -51,6 +51,13 @@ class MtpDrafter {
 public:
     MtpDrafter() = default;
     ~MtpDrafter();
+    /// Releases every byte of VRAM and pinned host memory the drafter holds and returns the object to its default
+    /// (unloaded) state, so load() can run again on it.  The serve's picture-encoder swap (DRAFT FREE / DRAFT LOAD)
+    /// borrows the drafter's VRAM for the image reader between requests.  The object's ADDRESS is unchanged - the
+    /// prompt path's callbacks and the verifier bindings that capture it stay valid; only its contents are
+    /// reconstructed (the destructor runs, then a fresh default object is placement-new'd over it).  A second
+    /// free() on an already-freed drafter is a no-op-safe destroy of an empty object.
+    void free();
     MtpDrafter(const MtpDrafter&) = delete;
     MtpDrafter& operator=(const MtpDrafter&) = delete;
 
