@@ -2220,6 +2220,28 @@ void gdn_conv_l2_multi(const void* history, const float* qkv, const float* conv_
     check("gdn_conv_l2_multi");
 }
 
+// Host wrapper for the batched conv groups (restored: the fp16-state WIP port dropped it while
+// templating the neighbours; GdnConvGroups.conv stays fp32, so the kernel is not templated).
+void gdn_conv_l2_groups(const GdnConvGroups& groups, const float* qkv, const float* conv_w, float* h,
+                        int channels, int qk_heads, float eps, bool commit, void* stream) {
+    if (groups.n < 1 || groups.n > kVerifyMaxT || !qkv || !conv_w || !h || channels <= 0 || channels % S != 0) {
+        std::fprintf(stderr, "gdn_conv_l2_groups: invalid arguments\n");
+        std::exit(1);
+    }
+    int max_tok = 0;
+    for (int i = 0; i < groups.n; ++i) {
+        if (!groups.conv[i] || groups.first[i] < 0 || groups.ntok[i] < 1 ||
+            groups.first[i] + groups.ntok[i] > kVerifyMaxT || (commit && groups.ntok[i] != 1)) {
+            std::fprintf(stderr, "gdn_conv_l2_groups: invalid group %d\n", i);
+            std::exit(1);
+        }
+        if (groups.ntok[i] > max_tok) max_tok = groups.ntok[i];
+    }
+    gdn_conv_l2_groups_kernel<<<dim3((unsigned) (channels / S), (unsigned) groups.n, (unsigned) max_tok), S, 0,
+                                (cudaStream_t) stream>>>(groups, qkv, conv_w, h, channels, qk_heads, eps, commit);
+    check("gdn_conv_l2_groups");
+}
+
 void gdn_conv_ab_multi(const void* history, const float* qkv, const float* conv_w, float* h, int channels, int qk_heads,
                        float eps, int n_tok, int t_begin, bool commit, const float* x, const uint16_t* w_alpha,
                        const uint16_t* w_beta, const float* dt, const float* ssm_a, float* gate, float* beta, int n_embd,
@@ -2452,9 +2474,9 @@ void gdn_step_norm_groups_deferred(const GdnDeferredGroups& groups, const float*
     check("gdn_step_norm_groups_deferred");
 }
 
-void gdn_deferred_flush(float* state, GdnDeferredHead* deferred, int hv, void* stream) {
+void gdn_deferred_flush(void* state, GdnDeferredHead* deferred, int hv, void* stream) {
     if (!state || !deferred || hv <= 0) { std::fprintf(stderr, "gdn_deferred_flush: invalid arguments\n"); std::abort(); }
-    gdn_deferred_flush_kernel<<<(unsigned)hv, dim3(S, RG), 0, (cudaStream_t)stream>>>(state, deferred, hv);
+    gdn_deferred_flush_kernel<<<(unsigned)hv, dim3(S, RG), 0, (cudaStream_t)stream>>>((float*) state, deferred, hv);
     check("gdn_deferred_flush");
 }
 #endif  // !__HIPCC__

@@ -3261,7 +3261,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                         const int first = t;
                         while (t < te && brow_[t] == brow_[first]) ++t;
                         SessionState& sx = slot_ss(first);
-                        cg.conv[cg.n] = sx.gdn_state + (size_t) (gi - sx.gdn_ord0) * gdn_floats +
+                        cg.conv[cg.n] = (float*) sx.gdn_state + (size_t) (gi - sx.gdn_ord0) * gdn_floats +
                                         (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size;
                         cg.first[cg.n] = first;
                         cg.ntok[cg.n++] = t - first;
@@ -3288,7 +3288,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 // a one-token window keeps its token: it advances the conv history and the state itself (commit)
 #if !defined(STRATA_GPU_METAL)
                 if (tree_rec_) {
-                    gdn_conv_l2_tree(conv, qkv + (size_t) tb * C, (const float*) wc->data,
+                    gdn_conv_l2_tree((const float*) conv, qkv + (size_t) tb * C, (const float*) wc->data,
                                      hb + (size_t) tb * C, (int) C, (int) (2 * HK), EPS, n, d_tree_parent_, cs);
                 } else
 #endif
@@ -3389,7 +3389,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                         for (int t = tb; t < te; ++t) {
                             SessionState& sx = slot_ss(t);
                             const size_t index = (size_t)(gi - sx.gdn_ord0);
-                            dg.state[dg.n] = gg.state[dg.n];
+                            dg.state[dg.n] = (float*) gg.state[dg.n];
                             dg.deferred[dg.n] = static_cast<strata::kernels::GdnDeferredHead*>(sx.gdn_defer) + index * HV;
                             dg.first[dg.n] = t;
                             dg.ntok[dg.n++] = 1;
@@ -3441,7 +3441,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
 #if !defined(STRATA_GPU_METAL)
                 if (tree_rec_ && !tree_seq_gdn_) {
                     ss.flush_gdn_deferred_layer(gi, cs);
-                    gdn_tree_wy_norm(state, hb, (int) C, gate, beta, z_, (const float*) wnm->data, EPS, y_,
+                    gdn_tree_wy_norm((const float*) state, hb, (int) C, gate, beta, z_, (const float*) wnm->data, EPS, y_,
                                      (int) HK, (int) HV, te, d_tree_parent_, d_tree_anc_, cs,
                                      gdn_qfuse ? (void*) xq_ : nullptr,
                                      d_tree_parent_ + kTreeCap);
@@ -7759,7 +7759,7 @@ bool Verifier::capture_commit_tree(std::string& err) {
 
         if (n_gdn > 0) {
             gdn_tree_commit_layers(
-                ss.gdn_state, (int64_t) gdn_floats,
+                (float*) ss.gdn_state, (int64_t) gdn_floats,
                 (int64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size,
                 qkv_L_, MT * C, h_L_, MT * C, gate_L_, beta_L_, MT * HV,
                 (int) C, (int) g.ssm_k_heads, (int) HV, (int) n_gdn, d_tree_commit_, cs_);
