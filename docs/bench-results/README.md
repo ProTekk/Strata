@@ -4,7 +4,7 @@ Raw results and short reports from measurement runs, one folder per run, named b
 the Strata version, hardware and method of its own day, and none is a statement about a later release. Current numbers are in the
 [docs](../README.md) and the [README](../../README.md); how to measure is in [BENCHMARK_PROTOCOL.md](../BENCHMARK_PROTOCOL.md).
 
-This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 184 folders and 3 loose files, 2612 files in all.
+This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 208 folders and 3 loose files, 3149 files in all.
 
 
 ## 2026-09
@@ -197,10 +197,16 @@ This page is built by `python tools/bench_results_index.py` (`--check` fails whe
 | [2026-12-04-community-rtx-3090-qwen4-35b-a3b](2026-12-04-community-rtx-3090-qwen4-35b-a3b/) | Community benchmark on NVIDIA GeForce RTX 3090 | 2 |
 | [2026-12-04-community-rtx-3090-qwen4-35b-a3b-ud-q4-k-xl](2026-12-04-community-rtx-3090-qwen4-35b-a3b-ud-q4-k-xl/) | Community benchmark on NVIDIA GeForce RTX 3090 | 2 |
 | [2026-12-04-community-rtx-4090-qwen4-35b-a3b-iq3-xxs-iq3xxs](2026-12-04-community-rtx-4090-qwen4-35b-a3b-iq3-xxs-iq3xxs/) | Community benchmark on NVIDIA GeForce RTX 4090 | 2 |
+| [2026-12-04-upstream-0226-tq-vs-house](2026-12-04-upstream-0226-tq-vs-house/) | Upstream v0.2.26 + TQ port vs the house merged engine (2026-12-04) | 9 |
+| [2026-12-04-vision-1m-stress](2026-12-04-vision-1m-stress/) | 1M-context stress: native 1M, vision CPU vs GPU (2026-12-04, tq/0226 engine, orca abliterated Mix-33G) | 16 |
+| [2026-12-04-vision-cpu-vs-gpu-256k](2026-12-04-vision-cpu-vs-gpu-256k/) | Vision CPU vs GPU at 256K native ctx (2026-12-04, tq/0226 engine, orca abliterated Mix-33G) | 10 |
+| [2026-12-04-vision-cpu-vs-gpu-512k](2026-12-04-vision-cpu-vs-gpu-512k/) | Vision CPU vs GPU at 512K yarn ctx (2026-12-04, tq/0226 engine, orca abliterated Mix-33G) | 13 |
 | [2026-12-05-community-3x-rtx-2080-ti-layer-split](2026-12-05-community-3x-rtx-2080-ti-layer-split/) | Community benchmark: 3x RTX 2080 Ti (11 GB), layer split auto vs a tuned split | 11 |
 | [2026-12-05-community-instinct-mi50-qwen4](2026-12-05-community-instinct-mi50-qwen4/) | Community benchmark on Radeon Instinct MI50 32GB | 3 |
 | [2026-12-05-community-rx-9070-xt-linux-hip](2026-12-05-community-rx-9070-xt-linux-hip/) | Community benchmark on AMD Radeon RX 9070 XT (16 GiB, Linux HIP) | 73 |
+| [2026-12-05-q8-stock-vs-house-mix33](2026-12-05-q8-stock-vs-house-mix33/) | Stock Q8_0 vs house Mix-33G abliterated (2026-12-05) | 41 |
 | [2026-12-05-standard-rtx-4070-ti-20261205T231329Z-f17b1dd2](2026-12-05-standard-rtx-4070-ti-20261205T231329Z-f17b1dd2/) | Strata standard benchmark: NVIDIA GeForce RTX 4070 Ti | 10 |
+| [2026-12-05-upstream-0228-tq-rebase](2026-12-05-upstream-0228-tq-rebase/) | Upstream v0.2.28 rebase of the TQ fork (2026-12-05) | 47 |
 | [2026-12-06-community-arc-b390-igpu-qwen4-ud-q4-k-xl](2026-12-06-community-arc-b390-igpu-qwen4-ud-q4-k-xl/) | [Benchmark] LattePanda Sigma 2 (Arc B390 iGPU, Panther Lake, 61 GB shared LPDDR5, Linux) / Qwen4-35B-A3B UD-Q4_K_XL / Community — 262K context on a... | 1 |
 | [2026-12-06-community-quadro-p6000-qwen4-35b-a3b-ud-iq4-xs](2026-12-06-community-quadro-p6000-qwen4-35b-a3b-ud-iq4-xs/) | Community benchmark on Quadro P6000 | 2 |
 | [2026-12-06-community-qwen4-trunk40-split-2gpu](2026-12-06-community-qwen4-trunk40-split-2gpu/) | Community benchmark on 2x NVIDIA (RTX 5060 Ti 16 GB sm_120 + RTX 3080 10 GB sm_86) | 3 |
@@ -215,7 +221,19 @@ This page is built by `python tools/bench_results_index.py` (`--check` fails whe
 | [2026-12-06-standard-gtx-1080-ti-plus-quadro-p6000-9147f80d](2026-12-06-standard-gtx-1080-ti-plus-quadro-p6000-9147f80d/) | Strata standard benchmark: NVIDIA GeForce GTX 1080 Ti, Quadro P6000 | 7 |
 | [2026-12-06-standard-rtx-3090-qwen4-ultra](2026-12-06-standard-rtx-3090-qwen4-ultra/) | [Benchmark] Qwen4-35B-A3B Ultra on RTX 3090 (Ampere, sm_86): standard results + Loop silently off when model_name is changed | 1 |
 | [2026-12-06-standard-rtx-4070-ti-20261206T084831Z-8a415bcd](2026-12-06-standard-rtx-4070-ti-20261206T084831Z-8a415bcd/) | Strata standard benchmark: NVIDIA GeForce RTX 4070 Ti | 9 |
+| [2026-12-07-aimd-lookup](2026-12-07-aimd-lookup/) | AIMD-lookup port — Phase 1/2 receipts (2026-12-07 night, branch aimd-lookup) | 58 |
+| [2026-12-07-kv-depth](2026-12-07-kv-depth/) | (no Markdown page) | 4 |
+| [2026-12-07-kv-three-way](2026-12-07-kv-three-way/) | Three-way KV A/B on qwen4 (turbo4 / int8 / q4_0) — 2026-12-07 night | 17 |
+| [2026-12-08-unbound-q4-staging](2026-12-08-unbound-q4-staging/) | Unbound Q4_K_M staging (2026-12-08) | 1 |
+| [2026-12-08-unbound-q8-profile-calibration](2026-12-08-unbound-q8-profile-calibration/) | Unbound Q8_0 expert-profile calibration (2026-12-08) | 6 |
+| [2026-12-09-gsq-rco-alesha](2026-12-09-gsq-rco-alesha/) | GSQ-RCO IQ3_XXS (alesha-pro / ISTA stock + cvec-nht) 1M battery (2026-12-09) | 32 |
+| [2026-12-09-ora-1m-kvr](2026-12-09-ora-1m-kvr/) | Ora 3.5bpw 1M-context benchmark + promoted/cyber comparison (2026-12-09) | 17 |
+| [2026-12-13-gsq-iq3xxs-huihui](2026-12-13-gsq-iq3xxs-huihui/) | GSQ-RCO IQ3_XXS — huihui-baked build: download + prep (2026-12-13) | 2 |
+| [2026-12-13-ud-iq4xs-hui](2026-12-13-ud-iq4xs-hui/) | UD-IQ4_XS (huihui) arm: download + prep (2026-12-13) | 9 |
 | [2026-12-16-rdna23-rx-6900-xt](2026-12-16-rdna23-rx-6900-xt/) | STRATA_RDNA23=1 on two RX 6900 XT (gfx1030), 2026-12-16 | 2 |
+| [2026-12-20-kvr-deep-dflash2](2026-12-20-kvr-deep-dflash2/) | Deep kv-resident probe — ud-iq4xs-hui DFlash2 arm (2026-12-20) | 14 |
+| [2026-12-20-kvr-midground-dflash2](2026-12-20-kvr-midground-dflash2/) | kv-resident middle-ground sweep — ud-iq4xs-hui DFlash2 house arm (2026-12-20) | 22 |
+| [2026-12-20-mmproj-gpu-swap](2026-12-20-mmproj-gpu-swap/) | mmproj-gpu-swap port — GPU receipt (2026-12-20) | 1 |
 
 ## Loose files
 
