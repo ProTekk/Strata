@@ -1,0 +1,20 @@
+The provided text appears to be a repetitive loop of a telemetry pipeline description, but your request specifically asks for a technical deep dive into the **Raft consensus algorithm**. Below is a comprehensive explanation of how a Raft leader manages log replication, resolves conflicts, and handles snapshotting.
+
+### 1. The Mechanism of Log Replication
+
+In the Raft consensus algorithm, the cluster operates with a single **Leader** and multiple **Followers**. The Leader is responsible for all communication regarding log replication. The process ensures that the state machines on all nodes remain consistent.
+
+#### Step A: Client Interaction and Entry Append
+The process begins when a client sends a command (e.g., `x = 5`) to the Leader. The Leader does not immediately commit this command. Instead, it:
+1.  Appends the command to its own local log as an uncommitted entry.
+2.  Assigns a unique **Log Index** and **Term Number** to the entry.
+3.  Persists the entry to stable storage (disk) to ensure durability across crashes.
+
+#### Step B: `AppendEntries` RPC
+The Leader initiates replication by sending an `AppendEntries` RPC (Remote Procedure Call) to its Followers. This RPC is the heartbeat and data transport mechanism of Raft. It contains:
+*   **`prevLogIndex` and `prevLogEntry`**: A consistency check. The Leader sends the index and term of the log entry immediately preceding the new entry.
+*   **`entries`**: The log entries to be replicated.
+*   **`leaderCommit`**: The index of the latest log entry known to be committed by the Leader.
+
+#### Step C: Follower Acceptance
+Upon receiving the

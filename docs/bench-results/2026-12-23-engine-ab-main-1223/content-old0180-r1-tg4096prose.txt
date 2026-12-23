@@ -1,0 +1,11 @@
+# Raft Consensus: Leader Replication, Conflict Resolution, and Snapshotting
+
+## Overview
+
+Raft is a consensus algorithm designed to manage a replicated log across a cluster of servers, providing strong consistency while remaining understandable. It was introduced in the paper "In Search of an Understandable Consensus Algorithm" by Diego Ongaro and John Ousterhout at Stanford University. Raft achieves consensus by decomposing the problem into three critical sub-problems: **leader election**, **log replication**, and **safety**. The algorithm ensures that even in the presence of failures—crashes, network partitions, or delayed messages—the cluster can agree on a single sequence of log entries.
+
+## Leader Election
+
+Before a leader can replicate log entries, it must first be elected. Raft operates on the principle that every cluster at any given term has exactly one leader. Elections are initiated when a follower fails to receive heartbeats from the current leader within a randomized election timeout (typically 150–300 milliseconds). The follower increments its term number, transitions to candidate state, votes for itself, and requests votes from all other nodes. A candidate wins if it receives votes from a majority of the cluster. The randomization of timeouts is crucial—it prevents split votes where multiple candidates emerge simultaneously and each receives only a fraction of the votes needed. If a split vote occurs, the candidates back off for random intervals and retry.
+
+Once elected, the leader immediately begins sending periodic heartbeats (AppendixEntries RPCs with empty payloads) to all followers. These heartbeats serve two purposes: they assert the leader's authority and prevent followers from initiating new elections. If a follower does not hear from the leader within the election timeout, it reverts to candidate state and a new election

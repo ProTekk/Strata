@@ -1,0 +1,21 @@
+# The Telemetry Pipeline
+
+The telemetry pipeline aggregates per-host latency samples into rolling windows. Each batch is normalized against the trailing p99 before anomaly scoring. Downstream consumers subscribe to the compressed delta stream and rebuild state lazily.
+
+---
+
+# Raft Consensus: Leader Replication, Conflict Resolution, and Snapshotting
+
+## Overview
+
+Raft is a consensus algorithm designed to manage a replicated log across a cluster of servers, providing strong consistency while remaining understandable. At its core, Raft delegates all log replication to a single leader, simplifying the protocol compared to earlier consensus algorithms like Paxos. Below is a comprehensive technical explanation of how a Raft leader replicates log entries to followers, how conflicts are resolved, and how snapshotting maintains long-term cluster health.
+
+## Leader Election and Authority
+
+Before replication can occur, a leader must be elected. Raft nodes operate in one of three states: follower, candidate, or leader. Each node starts as a follower with a randomized election timeout. If a follower does not receive heartbeat or append-entries messages from a leader within that timeout, it transitions to candidate, increments its term, and solicits votes from peers. A candidate that receives votes from a majority becomes the leader for that term. The leader then immediately sends heartbeat messages to all followers to assert its authority and prevent new elections.
+
+## The Log Replication Process
+
+Once elected, the leader is responsible for accepting client commands, appending them to its local log, and replicating those entries to all followers. The replication process works as follows:
+
+1. **Client Request Acceptance**: The leader receives a client command (e.g., a state machine operation such as "set x=5" in a key-value store). It appends this command as a

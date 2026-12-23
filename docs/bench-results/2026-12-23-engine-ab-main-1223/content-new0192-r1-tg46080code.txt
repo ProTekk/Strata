@@ -1,0 +1,45 @@
+```python
+from collections import OrderedDict
+from typing import Generic, Hashable, Optional, TypeVar
+
+K = TypeVar("K", bound=Hashable)
+V = TypeVar("V")
+
+
+class LRUCache(Generic[K, V]):
+    """A thread-unsafe Least Recently Used (LRU) cache with O(1) get and put.
+
+    This cache evicts the least-recently-used entry when capacity is exceeded.
+    Both ``get`` and ``put`` operate in constant time by leveraging
+    ``collections.OrderedDict``'s built-in reordering primitives.
+
+    Attributes:
+        capacity: The maximum number of entries the cache may hold.
+    """
+
+    def __init__(self, capacity: int) -> None:
+        """Initialize the LRU cache.
+
+        Args:
+            capacity: Maximum number of items to store. Must be a positive integer.
+
+        Raises:
+            ValueError: If capacity is not a positive integer.
+        """
+        if not isinstance(capacity, int) or capacity <= 0:
+            raise ValueError(f"Capacity must be a positive integer, got {capacity!r}")
+        self.capacity: int = capacity
+        self._cache: OrderedDict[K, V] = OrderedDict()
+
+    def get(self, key: K) -> Optional[V]:
+        """Retrieve the value associated with *key*, marking it as recently used.
+
+        Args:
+            key: The cache key to look up.
+
+        Returns:
+            The cached value, or ``None`` if the key is not present.
+        """
+        if key not in self._cache:
+            return None
+        # Move to end — most

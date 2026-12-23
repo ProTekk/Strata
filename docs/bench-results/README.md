@@ -4,7 +4,7 @@ Raw results and short reports from measurement runs, one folder per run, named b
 the Strata version, hardware and method of its own day, and none is a statement about a later release. Current numbers are in the
 [docs](../README.md) and the [README](../../README.md); how to measure is in [BENCHMARK_PROTOCOL.md](../BENCHMARK_PROTOCOL.md).
 
-This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 209 folders and 3 loose files, 3158 files in all.
+This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 210 folders and 3 loose files, 3365 files in all.
 
 
 ## 2026-09
@@ -221,20 +221,21 @@ This page is built by `python tools/bench_results_index.py` (`--check` fails whe
 | [2026-12-06-standard-gtx-1080-ti-plus-quadro-p6000-9147f80d](2026-12-06-standard-gtx-1080-ti-plus-quadro-p6000-9147f80d/) | Strata standard benchmark: NVIDIA GeForce GTX 1080 Ti, Quadro P6000 | 7 |
 | [2026-12-06-standard-rtx-3090-qwen4-ultra](2026-12-06-standard-rtx-3090-qwen4-ultra/) | [Benchmark] Qwen4-35B-A3B Ultra on RTX 3090 (Ampere, sm_86): standard results + Loop silently off when model_name is changed | 1 |
 | [2026-12-06-standard-rtx-4070-ti-20261206T084831Z-8a415bcd](2026-12-06-standard-rtx-4070-ti-20261206T084831Z-8a415bcd/) | Strata standard benchmark: NVIDIA GeForce RTX 4070 Ti | 9 |
-| [2026-12-07-aimd-lookup](2026-12-07-aimd-lookup/) | AIMD-lookup port — Phase 1/2 receipts (2026-12-07 night, branch aimd-lookup) | 58 |
-| [2026-12-07-kv-depth](2026-12-07-kv-depth/) | (no Markdown page) | 4 |
-| [2026-12-07-kv-three-way](2026-12-07-kv-three-way/) | Three-way KV A/B on qwen4 (turbo4 / int8 / q4_0) — 2026-12-07 night | 17 |
-| [2026-12-08-unbound-q4-staging](2026-12-08-unbound-q4-staging/) | Unbound Q4_K_M staging (2026-12-08) | 1 |
-| [2026-12-08-unbound-q8-profile-calibration](2026-12-08-unbound-q8-profile-calibration/) | Unbound Q8_0 expert-profile calibration (2026-12-08) | 6 |
-| [2026-12-09-gsq-rco-alesha](2026-12-09-gsq-rco-alesha/) | GSQ-RCO IQ3_XXS (alesha-pro / ISTA stock + cvec-nht) 1M battery (2026-12-09) | 32 |
-| [2026-12-09-ora-1m-kvr](2026-12-09-ora-1m-kvr/) | Ora 3.5bpw 1M-context benchmark + promoted/cyber comparison (2026-12-09) | 17 |
+| [2026-12-07-aimd-lookup](2026-12-07-aimd-lookup/) | AIMD-lookup port — Phase 1/2 receipts (2026-12-07 night, branch aimd-lookup) | 123 |
+| [2026-12-07-kv-depth](2026-12-07-kv-depth/) | (no Markdown page) | 5 |
+| [2026-12-07-kv-three-way](2026-12-07-kv-three-way/) | Three-way KV A/B on qwen4 (turbo4 / int8 / q4_0) — 2026-12-07 night | 18 |
+| [2026-12-08-unbound-q4-staging](2026-12-08-unbound-q4-staging/) | Unbound Q4_K_M staging (2026-12-08) | 2 |
+| [2026-12-08-unbound-q8-profile-calibration](2026-12-08-unbound-q8-profile-calibration/) | Unbound Q8_0 expert-profile calibration (2026-12-08) | 9 |
+| [2026-12-09-gsq-rco-alesha](2026-12-09-gsq-rco-alesha/) | GSQ-RCO IQ3_XXS (alesha-pro / ISTA stock + cvec-nht) 1M battery (2026-12-09) | 56 |
+| [2026-12-09-ora-1m-kvr](2026-12-09-ora-1m-kvr/) | Ora 3.5bpw 1M-context benchmark + promoted/cyber comparison (2026-12-09) | 37 |
 | [2026-12-13-gsq-iq3xxs-huihui](2026-12-13-gsq-iq3xxs-huihui/) | GSQ-RCO IQ3_XXS — huihui-baked build: download + prep (2026-12-13) | 2 |
 | [2026-12-13-ud-iq4xs-hui](2026-12-13-ud-iq4xs-hui/) | UD-IQ4_XS (huihui) arm: download + prep (2026-12-13) | 9 |
 | [2026-12-16-rdna23-rx-6900-xt](2026-12-16-rdna23-rx-6900-xt/) | STRATA_RDNA23=1 on two RX 6900 XT (gfx1030), 2026-12-16 | 2 |
-| [2026-12-20-kvr-deep-dflash2](2026-12-20-kvr-deep-dflash2/) | Deep kv-resident probe — ud-iq4xs-hui DFlash2 arm (2026-12-20) | 14 |
-| [2026-12-20-kvr-midground-dflash2](2026-12-20-kvr-midground-dflash2/) | kv-resident middle-ground sweep — ud-iq4xs-hui DFlash2 house arm (2026-12-20) | 22 |
+| [2026-12-20-kvr-deep-dflash2](2026-12-20-kvr-deep-dflash2/) | Deep kv-resident probe — ud-iq4xs-hui DFlash2 arm (2026-12-20) | 34 |
+| [2026-12-20-kvr-midground-dflash2](2026-12-20-kvr-midground-dflash2/) | kv-resident middle-ground sweep — ud-iq4xs-hui DFlash2 house arm (2026-12-20) | 54 |
 | [2026-12-20-mmproj-gpu-swap](2026-12-20-mmproj-gpu-swap/) | mmproj-gpu-swap port — GPU receipt (2026-12-20) | 1 |
-| [2026-12-23-upstream-main-1223-rebase](2026-12-23-upstream-main-1223-rebase/) | Upstream main-1223 rebase (Niko1221/Strata @ 112694e6c, v0.2.40+44, engine 0.1.92) | 9 |
+| [2026-12-23-engine-ab-main-1223](2026-12-23-engine-ab-main-1223/) | Engine A/B: archived 0.1.80 house engine vs main-1223 rebase 0.1.92 | 44 |
+| [2026-12-23-upstream-main-1223-rebase](2026-12-23-upstream-main-1223-rebase/) | Upstream main-1223 rebase (Niko1221/Strata @ 112694e6c, v0.2.40+44, engine 0.1.92) | 5 |
 
 ## Loose files
 

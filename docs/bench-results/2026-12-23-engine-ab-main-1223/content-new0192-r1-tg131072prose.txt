@@ -1,0 +1,11 @@
+# Raft Consensus Leader Replication: A Comprehensive Technical Explanation
+
+## Overview of the Raft Consensus Protocol
+
+Raft is a consensus algorithm designed to manage a replicated log across a cluster of servers, providing strong consistency while remaining understandable and implementable. At the heart of Raft lies the concept of a single leader: once a leader is elected for a term, it is responsible for all log replication within that term. The leader accepts log entries from clients, determines which entries should be committed, and replicates those entries to all follower nodes. This explanation will walk through the entire lifecycle of log replication, from initial entry acceptance through conflict resolution, commitment, and snapshotting.
+
+## Leader Election and Authority
+
+Before replication can occur, a Raft cluster must have a leader. Raft uses a term-based election mechanism where servers transition between follower, candidate, and leader states. Each term begins with an election. If a follower does not receive heartbeats or append-entries messages from a valid leader within its election timeout, it increments its current term, transitions to candidate status, and solicits votes from other nodes. A candidate wins if it receives votes from a majority of the cluster. This majority requirement ensures that at most one leader can exist per term, which is fundamental to the safety guarantees of the protocol.
+
+Once elected, the new leader immediately establishes its authority by sending heartbeat messages (an empty AppendEntries RPC) to all followers at regular intervals. These heartbeats serve two purposes: they prevent followers from starting new elections, and they confirm the leader's legitimacy. The leader also sends an initial AppendEntries RPC containing a no-op log entry. This no-op entry does not carry semantic meaning but serves a critical role: it forces the leader's log to include at least
