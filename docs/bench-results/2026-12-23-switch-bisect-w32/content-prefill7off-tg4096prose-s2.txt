@@ -1,0 +1,94 @@
+Your message contains the same three-sentence telemetry paragraph repeated roughly a hundred times (likely a stuck generation loop on your end). I'll treat that as noise and answer the actual question.
+
+# Raft Leader Replication: A Complete Technical Walkthrough
+
+## 1. Preconditions: how a leader comes to exist
+
+Replication only makes sense once a single node holds the leadership role for a **term**. Terms are monotonically increasing logical clock values, persisted durably on every server. A node in follower state starts an election if it sees no heartbeat within its randomized election timeout (typically 150–300 ms, randomized to avoid split votes). It increments its term, votes for itself **at most once per term**, and requests votes from all peers.
+
+Two invariants govern voting, and both are prerequisites for correct replication:
+
+- **Server-side restriction:** a server grants a vote only if the candidate's log is at least as up-to-date as its own (compare the *last entry's term*; if equal, compare the *last entry's index*).
+- **Election restriction (leader-side):** a candidate may only declare itself leader if it received votes from a strict majority and it believes its own log is sufficiently current.
+
+These produce the *Election Restriction* property: a candidate never contains an entry that is missing from a majority of servers' logs, because it could not have been elected without votes from that majority, and every voter's log was at least as current. This is the foundation for everything below.
+
+## 2. The core replication primitive: `AppendEntries`
+
+Raft has exactly one replication RPC. It is deliberately overloaded to serve both data transfer and liveness signaling:
+
+```
+AppendEntries(
+  term,             // leader's term
+  leaderId,
+  prevLogIndex,     // index immediately preceding the new entries
+  prevLogTerm,      // term stored at prevLogIndex
+  entries[],        // zero or more log entries to append
+  leaderCommit      // leader's commit index
+) -> { term, success }
+```
+
+When `entries` is empty, the call is a **heartbeat**; when it is non-empty, it is a data append. Both directions matter: heartbeats suppress follower elections and refresh the leader's authority, while appends advance the replicated state machine.
+
+The leader's replication loop, per follower *i*, maintains three in-memory values:
+
+- `nextIndex[i]` — the index of the next log to send to *i*. Initialized to `leader.lastIndex + 1`.
+- `matchIndex[i]` — the highest index known to be replicated on *i*. Updated only on a successful `AppendEntries` response.
+- `commitIndex` — the highest index known committed, computed as the largest *n* such that a majority of `matchIndex` values are ≥ *n* **and** an entry at *n* exists in the leader's log **and** that entry's term equals the leader's current term.
+
+The leader sends `AppendEntries` to all followers concurrently; ordering across followers is irrelevant to correctness, so the sends are parallel and may be pipelined.
+
+## 3. Follower-side processing and the consistency check
+
+On receiving `AppendEntries`, a follower:
+
+1. **Rejects** immediately if `msg.term < currentTerm` (stale leader).
+2. **Updates** `currentTerm = msg.term` if `msg.term > currentTerm`, reverts to follower state if it was candidate, and persists the new term.
+3. **Runs the consistency check:** fails if there is no entry at `prevLogIndex`, or if the entry at `prevLogIndex` has a term ≠ `prevLogTerm`.
+4. If the check passes, appends any missing entries. If a conflicting entry exists locally at an index being overwritten, it **deletes that entry and all following entries** before appending.
+5. **Advances `commitIndex`** to `min(msg.leaderCommit, leader.lastIndex)`. Commit index never decreases.
+6. **Applies** all entries with `index ≤ commitIndex` to the state machine, in index order, and responds with success.
+
+Entries are fsynced to stable storage before the response is sent. Batching fsyncs (group commit) is essential for throughput; a leader must not wait on a per-entry disk round trip.
+
+## 4. Conflict resolution: the log is reconciled by truncation
+
+Raft's conflict resolution strategy is unusually simple: **the leader's log is authoritative, and followers are truncated to match it.** This is justified by the *Log Matching* invariant:
+
+> If two logs contain an entry with the same index **and** the same term, then the logs are identical in all preceding entries, and the leader's and that follower's logs are identical up to that index.
+
+The proof is by contradiction, relying on (a) append-only logs, (b) the consistency check at every step, and (c) the fact that an entry is stored with exactly one term. Because of this invariant, when a follower reports failure at `prevLogIndex`, the leader knows precisely where the divergence begins, and it is safe to delete the follower's divergent suffix.
+
+Concretely, there are three divergence cases:
+
+- **Follower is behind (missing a suffix).** `prevLogIndex` check passes; the leader appends. Normal catch-up.
+- **Follower has extra uncommitted entries at the tail** (e.g., appended during a prior term, or before a network partition healed). The leader's `prevLogIndex` check may pass at some earlier point and then fail when it tries to append at an index where the follower holds a different term. The follower deletes its conflicting entries and accepts the leader's. Those entries are lost — and that is safe, because any entry not committed by a majority can be discarded without violating State Machine Safety.
+- **Follower has entries the leader lacks at an *earlier* index** — impossible under the leader-completeness invariant once committed; only *uncommitted* entries can diverge this way.
+
+The naive recovery is linear: on rejection, the leader decrements `nextIndex` by one and retries, yielding O(*log length*) round trips in the worst case. Raft's §5.3 optimization fixes this: the rejection response carries `conflictTerm` and `conflictIndex` — the term of the follower's conflicting entry and the index of the first entry of that term. The leader then either jumps `nextIndex` to the start of that term (if the term exists in its own log) or simply decrements by one (if not). In practice this converges in O(1) or O(number of terms) retries rather than O(entries), and is essential when a follower has been offline for hours.
+
+A subtle but critical rule: **a leader may never overwrite or delete an entry that is already committed**, because followers might not have it yet. The leader's `prevLogIndex`/`prevLogTerm` check plus the majority-quorum commit rule guarantee this — if an entry is committed, a majority stored it, and the leader will never roll back past a point where the majority agreement is destroyed.
+
+## 5. Commit rules and the "indirect commit" trap
+
+Raft's commit rule is famously non-obvious:
+
+- A leader may commit **only entries from its current term** by counting replicas directly.
+- Entries from **earlier terms** are committed *indirectly*: committing a current-term entry at index *n* necessarily commits all entries at indices ≤ *n*, because of the ordering invariant.
+
+This exists to fix the hazard illustrated in the Raft paper's Figure 8: a server can be re-elected with a stale log, and if a leader commits an old-term entry immediately upon majority storage, a subsequent election could overwrite it. By restricting direct commits to the current term, Raft ensures that any committed entry, once replicated to a majority, survives all future elections.
+
+A related implementation rule: a leader must **not** conclude an entry is committed merely because it exists on itself. The majority must be a real quorum, and the leader must be confident it has not been superseded — otherwise a partitioned former leader can commit garbage. This is why leaders (a) send heartbeats and step down on higher-term messages, and (b) in practice use **lease-based** or **ReadIndex-based** read optimization to avoid clock or authority assumptions.
+
+For linearizable reads, two safe patterns are standard:
+
+- **ReadIndex:** the leader records its `commitIndex`, sends heartbeats to confirm a majority still recognizes it, then waits for its apply index to reach that value before serving the read. No log entry is written, so this is cheap.
+- **Lease-based reads:** the leader serves reads within a bounded time window derived from election timeouts, accepting a dependence on (bounded) clock skew. Raft's own paper is skeptical of this; production systems offer it as an opt-in with explicit safety discussion.
+
+Any `ReadIndex` request that refers to an index older than a follower's snapshot must be rejected or retried, which is one of the operational couplings between read paths and snapshotting.
+
+## 6. Snapshotting and log compaction
+
+Replicated logs grow without bound, and a leader cannot simply truncate them: followers may still need old entries, and state must survive restarts. Raft solves this with **snapshots**: a serialized image of the complete state machine as of some index *k*, plus metadata `lastIncludedIndex` and `lastIncludedTerm`. Everything from index 1 through *k* becomes discardable; the next log entry is *k+1*.
+
+**Taking a snapshot.** The hard problem is atomicity: the snapshot must reflect exactly the state after applying index *k*, with no torn writes. Implementations achieve this by (a) pausing the state machine during serialization, (b) copy-on-write / fork of the underlying storage (etcd snapshots a boltdb file at a specific revision; CockroachDB snapshots a replica's state at a Raft index), or (

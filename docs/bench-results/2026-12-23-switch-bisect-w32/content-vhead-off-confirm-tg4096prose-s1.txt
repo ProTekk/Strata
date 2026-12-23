@@ -1,0 +1,75 @@
+*(Note: the preceding paragraph repeats identical content many times; I've treated it as a single description of the telemetry pipeline and answered the actual request below.)*
+
+## Raft Leadership, Log Replication, Conflict Repair, and Snapshots
+
+### 1. Preconditions: leadership and the log contract
+
+A Raft cluster partitions time into **terms**, each identified by a monotonically increasing integer. A node becomes leader after winning an election — it must obtain votes from a majority of the configured voting set within an election timeout, and each node grants at most one vote per term. Before campaigning, a candidate must have an up-to-date log: Raft's voting rule rejects any voter whose `(lastEntryTerm, lastIndex)` is less than the candidate's, which is what guarantees the *Leader Completeness* property.
+
+The leader is the sole writer. Clients submit commands to the leader, which appends an uncommitted entry to its own log, persists it to stable storage (WAL), and then replicates. An entry is **committed** once it is safely stored on a majority of nodes; the leader then applies it to its state machine and exposes the result to the client.
+
+### 2. The replication mechanism: `AppendEntries`
+
+For each follower, the leader maintains two pieces of optimistic state:
+
+- `nextIndex[f]` — the index of the *next* log entry the leader will send to `f`.
+- `matchIndex[f]` — the highest index known to be replicated on `f`.
+
+The leader issues `AppendEntries` RPCs in parallel across all followers (not serially), containing:
+
+```
+term, leaderId,
+prevLogIndex, prevLogTerm,   // consistency check anchor
+entries[...],                // zero or more new entries
+leaderCommit                 // for the follower to advance its commit point
+```
+
+When `entries` is empty and `leaderCommit` is unchanged, the message is a **heartbeat**, sent at sub-RPC-timeout intervals to suppress follower election timeouts and assert leadership.
+
+On the follower, the RPC succeeds only if the log-matching check passes: there must be an entry at `prevLogIndex` whose term equals `prevLogTerm`. If it passes, the follower deletes any conflicting suffix (see below), appends the new entries, advances `commitIndex = min(leaderCommit, lastNewEntryIndex)`, applies newly committed entries to its state machine, and replies with success plus its current index. If it fails, the follower replies with refusal and its conflicting index, and the leader decrements `nextIndex` and retries.
+
+`nextIndex` initialization is the critical optimization: a fresh leader sets `nextIndex = lastNewIndex + 1` for every follower and relies on **failure-driven backoff** rather than probing backward from index 1. This makes repair O(number of divergent entries) rather than O(log length), and typically converges in a single RPC round trip.
+
+### 3. Conflict resolution in depth
+
+Two followers can diverge from the leader for legitimate reasons:
+
+1. **Crash gaps** — the follower simply stopped receiving before the leader crashed and a new leader was elected. Repair is trivial: append the missing tail.
+2. **Term-transient entries** — a leader may append entries, replicate them partially, and crash before they commit. A successor leader may then overwrite them with different content at the same index.
+3. **Follower-supersets** — a follower may hold entries the leader lacks (e.g., uncommitted entries from a previous, shorter-lived leader, or entries replicated but not yet committed).
+
+Raft resolves all three with a small set of rules that preserve the **Log Matching Property** (if two logs contain an entry with the same index and term, then both logs are identical at and before that index):
+
+- **Consistency check as the anchor.** Every `AppendEntries` proves continuity by requiring `prevLogTerm` to match. This is what makes divergence detectable in O(1) per RPC rather than by full-log comparison.
+- **Delete-conflict rule.** If the follower has an entry at `prevLogIndex` with a *different* term, it deletes that entry and all that follow it before appending. Deleting uncommitted trailing entries is safe precisely because Raft guarantees a leader never overwrites its own log and never deletes/overwrites its own entries.
+- **Backward search.** Because a follower might refuse repeatedly, the leader walks `nextIndex` down until the consistency check succeeds. Some implementations binary-search this instead, but the invariant is identical.
+- **The leader-never-rewrites rule.** A leader only ever appends. All truncation happens on the follower side. This is why Raft repair is a *follower-convergence* problem, not a merge problem — there is no CRDT-style reconciliation, no vector clocks, no per-entry conflict resolution. Divergence is resolved by discarding the follower's minority-derived tail and replaying the leader's authoritative suffix.
+- **Term restriction on committing.** A leader may not conclude an entry is committed merely because it is on a majority; entries from earlier terms can be committed only *transitively*, by committing a later entry from the leader's current term. This prevents the classic "committing a minority-replicated old entry, then having a new leader overwrite it" violation.
+- **Idempotence and ordering.** Duplicate RPCs (from retries and timeouts) are harmless because appends are indexed and the consistency check gates them. Entries within a batch must be applied strictly in index order.
+
+### 4. Commit propagation and application
+
+The leader tracks `commitIndex` by counting `AppendEntries` successes from itself plus acknowledgments from followers. When it advances, it piggybacks the new `leaderCommit` on the next `AppendEntries`/heartbeat so followers advance too. Application to the state machine is **lazy and asynchronous** relative to replication: a node applies entries in order, and the FSM apply step may lag the log. This separation is what allows snapshotting and also what makes read paths tricky — a leader can be partitioned but still believe it is leader, so safe reads require either a fresh heartbeat round trip (`ReadIndex` / `CheckQuorum`), a lease with bounded clock skew assumptions, or a read-only query executed against a locally consistent snapshot.
+
+### 5. Snapshotting: bounding log growth and repairing far-behind nodes
+
+Replication alone cannot handle a follower that has been offline longer than the retained log, or a node that is simply too slow to keep up. Log growth is also unbounded, and restart-time replay of a huge WAL is operationally painful. Hence **snapshotting**.
+
+A snapshot consists of two parts:
+
+- **Metadata**: `lastIncludedIndex` and `lastIncludedTerm` — the highest log index/term captured, plus cluster configuration and term/commit state.
+- **State**: a serialized image of the FSM after applying everything through `lastIncludedIndex`.
+
+The snapshotting protocol:
+
+1. **Compaction on the leader.** When the log exceeds a size threshold or a byte-since-last-snapshot threshold, the leader asks its FSM to serialize a snapshot, then **truncates** all log entries at or below `lastIncludedIndex`. Entries below the snapshot boundary become unreachable by index; `nextIndex`/`matchIndex` for all followers are clamped to at least the boundary.
+2. **`InstallSnapshot` RPC.** For any follower whose `nextIndex` falls below `lastIncludedIndex`, `AppendEntries` can no longer help — there is nothing to anchor to. The leader instead sends `InstallSnapshot{term, leaderId, snapshotMetadata, chunk/data}`.
+3. **Follower-side handling.** The follower discards its entire log if `lastIncludedIndex` is *greater* than its own `lastEntry().index` (a genuine conflict — its tail is unreachable and inconsistent with the snapshot). If `lastIncludedIndex` is less than its last index, it retains its extra suffix. Either way it installs the snapshot as its new state, resets its log to begin at `lastIncludedIndex + 1`, and advances `commitIndex` to at least `lastIncludedIndex`.
+4. **Delivery mechanics.** Large snapshots must not block the replication loop. Implementations chunk the snapshot into bounded pieces and stream them out-of-band, often on a separate connection or via file transfer, with the leader continuing to serve heartbeats so its lease/leadership is not lost mid-transfer. The follower must not apply entries while a snapshot install is in flight; in etcd this is modeled by the leader pausing replication to a node until `InstallSnapshot` completes, and by the FSM returning the snapshot only when it is safe to do so (i.e., when the FSM has caught up and no apply is concurrently mutating it — typically enforced by stopping the apply loop or using a consistent-copy mechanism).
+5. **Concurrency hazards.** Snapshot creation must be atomic with respect to application: either copy-on-write / fork-based (e.g., `fork()` plus COW, or MVCC snapshot reads), or the apply loop is quiesced. Naive serialization while another thread appends produces torn snapshots. Also, a leader that loses leadership mid-snapshot must abandon it; the successor may have a different log and a different snapshot boundary.
+
+### 6. Operational refinements
+
+Production Raft implementations add: **batching and pipelining** of entries (bounded by max bytes/max entries per RPC and max in-flight RPCs) for throughput; **WAL group commit** so multiple proposals share one fsync; **`CheckQuorum`**, which forces a leader to step down if it cannot reach a majority recently, limiting stale-leader write windows; **pre-vote**, which prevents a partitioned node with a stale term from disrupting elections; **membership changes** carried as log entries (joint consensus or single-step changes, with the rule that the new configuration takes effect only once committed, so two majorities must overlap); **non-voting learners** to warm new nodes before promotion; **compression and checksums** on the wire; and **persistent per-node replication state** so a restarting node doesn't have to rediscover `nextIndex`.
+
+The essential design point is that Raft's replication is deliberately simple and centralized: one authoritative writer, an index-anchored consistency check, aggressive retry-driven backward convergence, and snapshot-based repair for the unbounded-lag case. All the sophistication lives in the surrounding machinery — batching, fsync grouping, snapshot streaming, lease-based reads — not in the log-matching algorithm itself.

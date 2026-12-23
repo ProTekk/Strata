@@ -1,0 +1,32 @@
+*(Note: your message contained the same three-sentence telemetry paragraph repeated many times. I'll treat that as noise and answer the actual question at the end.)*
+
+# Raft Leader Replication: A Detailed Technical Explanation
+
+## 1. Foundations: terms, roles, and persistence
+
+Raft organizes time into **terms**, each identified by a monotonically increasing integer. Every server stores durable state for `currentTerm`, `votedFor`, and the log. A server is either leader, follower, or candidate; in normal operation there is exactly one leader per term, and it is the *only* server that accepts client writes. Followers are passive: they treat `AppendEntries` RPCs as the sole source of log mutation and reply "no" to `RequestVote` at most once per term.
+
+Leadership legitimacy is not assumed; it is *proven* by two mechanisms. First, elections use **randomized timeouts** so votes are rarely split. Second, the **Election Restriction**: a candidate refuses to vote unless the candidate's log is at least as up-to-date as its own, compared first by last entry term and then by last entry index. This single rule is what makes committed entries un-losable and gives Raft its safety story.
+
+Leaders assert their authority by sending `AppendEntries` heartbeats at least as frequently as the election timeout, so a partitioned leader cannot silently continue acting as leader from the clients' perspective without detection.
+
+## 2. The replication protocol, step by step
+
+A leader maintains, for each peer *i*, two pieces of volatile state:
+
+- `nextIndex[i]` — the index of the next log entry to send to that peer
+- `matchIndex[i]` — the highest index known to be replicated on that peer
+
+At startup, `nextIndex[i]` is initialized to the leader's `lastLogIndex + 1` (i.e., "send everything after my tail").
+
+For each `AppendEntries` RPC the leader includes:
+
+- `prevLogIndex`, `prevLogTerm` — the index and term of the entry immediately *preceding* the new entries; this is the **consistency check**
+- `entries[]` — zero or more log entries to append
+- `leaderCommit` — the leader's current commit index
+
+The follower's handling is deterministic and simple:
+
+1. If `prevLogIndex`/`prevLogTerm` do not match an entry in the follower's log, **reject** immediately.
+2. Otherwise, delete any conflicting entries (entries at or after `prevLogIndex` whose term differs) and append the new entries.
+3. Advance `commitIndex` to `min(leaderCommit, lastLogIndex)` — a follower must never advance

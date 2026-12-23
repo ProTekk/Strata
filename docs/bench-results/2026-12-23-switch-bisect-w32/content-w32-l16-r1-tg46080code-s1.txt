@@ -1,0 +1,213 @@
+Below is a complete, production-quality implementation.
+
+```python
+"""Thread-safe Least-Recently-Used (LRU) cache with O(1) get/put.
+
+This module provides :class:`LRUCache`, a fixed-capacity, in-process cache
+that evicts the least recently used entry whenever an insertion would exceed
+the configured capacity. All core operations run in amortized O(1) time.
+
+Typical use cases: memoizing expensive pure computations, caching remote
+lookups (DB/HTTP), bounding the memory footprint of a hot working set.
+
+Not suitable for: distributed caching, cross-process sharing, or durability.
+For those, pair this class with an external store (Redis, Memcached) or use
+a TTL layer on top.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections import OrderedDict
+from collections.abc import Callable, Iterator
+from typing import Generic, Hashable, Optional, Tuple, TypeVar
+
+__all__ = ["LRUCache"]
+
+K = TypeVar("K", bound=Hashable)
+V = TypeVar("V")
+
+EvictionHook = Callable[[K, V], None]
+
+
+class LRUCache(Generic[K, V]):
+    """A fixed-capacity LRU cache with amortized O(1) ``get`` and ``put``.
+
+    The cache holds at most ``maxsize`` entries. Whenever an entry is read or
+    written it is marked as "most recently used"; when a write would exceed
+    the capacity, the least recently used entry is evicted.
+
+    Thread safety
+    -------------
+    Every public method is protected by a re-entrant lock, so instances may be
+    shared across threads. The lock is coarse-grained: it serializes access
+    rather than allowing concurrent reads. For high-contention workloads,
+    shard the cache across N instances keyed by ``hash(key) % N``.
+
+    Example
+    -------
+    >>> cache: LRUCache[str, int] = LRUCache(maxsize=2)
+    >>> cache.put("a", 1)
+    >>> cache.put("b", 2)
+    >>> cache.get("a")
+    1
+    >>> cache.put("c", 3)          # evicts "b" (least recently used)
+    >>> cache.get("b") is None
+    True
+    >>> cache.stats()["evictions"]
+    1
+    """
+
+    __slots__ = (
+        "_maxsize",
+        "_data",
+        "_lock",
+        "_hits",
+        "_misses",
+        "_evictions",
+        "_on_evict",
+    )
+
+    def __init__(
+        self,
+        maxsize: int,
+        on_evict: Optional[EvictionHook[[K, V]]] = None,
+    ) -> None:
+        """Create a cache.
+
+        Args:
+            maxsize: Maximum number of entries to retain. Must be a positive
+                integer. Raising this later is possible via :meth:`resize`.
+            on_evict: Optional callback invoked as ``on_evict(key, value)``
+                immediately after an entry is dropped (eviction, explicit
+                removal, or resize). Exceptions raised by the hook propagate
+                to the caller of the mutating operation. The hook is invoked
+                *outside* the internal lock, so it must not assume atomicity.
+
+        Raises:
+            TypeError: If ``maxsize`` is not an ``int`` or ``on_evict`` is not
+                callable.
+            ValueError: If ``maxsize`` is not strictly positive.
+        """
+        if isinstance(maxsize, bool) or not isinstance(maxsize, int):
+            raise TypeError("maxsize must be an int")
+        if maxsize <= 0:
+            raise ValueError("maxsize must be a positive integer")
+        if on_evict is not None and not callable(on_evict):
+            raise TypeError("on_evict must be callable or None")
+
+        self._maxsize: int = maxsize
+        # OrderedDict preserves insertion order == recency order in CPython.
+        self._data: "OrderedDict[K, V]" = OrderedDict()
+        # RLock (not Lock) so that an on_evict hook, or get_or_set's factory,
+        # can safely re-enter public methods on the same thread.
+        self._lock = threading.RLock()
+        self._hits: int = 0
+        self._misses: int = 0
+        self._evictions: int = 0
+        self._on_evict: Optional[EvictionHook[[K, V]]] = on_evict
+
+    # ------------------------------------------------------------------ #
+    # Public API
+    # ------------------------------------------------------------------ #
+
+    @property
+    def maxsize(self) -> int:
+        """The maximum number of entries this cache will retain."""
+        return self._maxsize
+
+    def get(self, key: K, default: Optional[V] = None) -> Optional[V]:
+        """Return the value for ``key`` without raising on a miss.
+
+        A hit marks the entry as most recently used and increments the hit
+        counter; a miss increments the miss counter.
+
+        Args:
+            key: The key to look up.
+            default: Value returned when ``key`` is absent.
+
+        Returns:
+            The cached value, or ``default`` if the key is not present.
+
+        Raises:
+            TypeError: If ``key`` is unhashable.
+        """
+        with self._lock:
+            if key not in self._data:
+                self._misses += 1
+                return default
+            self._data.move_to_end(key)  # O(1): promotes recency
+            self._hits += 1
+            return self._data[key]
+
+    def put(self, key: K, value: V) -> None:
+        """Insert or update ``key``, evicting the LRU entry if over capacity.
+
+        Updating an existing key does not trigger an eviction.
+
+        Args:
+            key: The key to store.
+            value: The value to associate with ``key``.
+        """
+        evicted: Optional[Tuple[K, V]] = None
+        with self._lock:
+            if key in self._data:
+                self._data[key] = value
+                self._data.move_to_end(key)
+            else:
+                self._data[key] = value
+                if len(self._data) > self._maxsize:
+                    evicted = self._evict_lru_locked()
+        self._fire_eviction(evicted)
+
+    def get_or_set(self, key: K, factory: Callable[[], V]) -> V:
+        """Return the cached value for ``key``, else compute and store it.
+
+        ``factory`` is called **while holding the internal lock**, so it must
+        be fast, must not perform blocking I/O of unbounded duration, and must
+        not mutate this cache from another thread. For expensive loaders,
+        prefer ``get`` + ``put`` outside the cache, or add per-key futures.
+
+        Args:
+            key: The key to look up.
+            factory: Zero-argument callable producing the value on a miss.
+
+        Returns:
+            The cached or newly computed value.
+        """
+        with self._lock:
+            if key in self._data:
+                self._data.move_to_end(key)
+                self._hits += 1
+                return self._data[key]
+            self._misses += 1
+            value = factory()
+        self.put(key, value)  # re-enters lock; may evict
+        return value
+
+    def peek(self, key: K, default: Optional[V] = None) -> Optional[V]:
+        """Read ``key`` *without* updating its recency or the hit counter.
+
+        Useful for diagnostics where mutating eviction order is undesirable.
+        """
+        return self._data.get(key, default)
+
+    def pop(self, key: K, default: Optional[V] = None) -> Optional[V]:
+        """Remove ``key`` and return its value, or ``default`` if absent."""
+        with self._lock:
+            if key not in self._data:
+                return default
+            value = self._data.pop(key)
+        self._fire_eviction((key, value))
+        return value
+
+    def popitem(self) -> Optional[Tuple[K, V]]:
+        """Remove and return the least recently used ``(key, value)`` pair."""
+        with self._lock:
+            if not self._data:
+                return None
+            item = self._evict_lru_locked()
+        self._fire_eviction(item)
+        return item
+
+    def

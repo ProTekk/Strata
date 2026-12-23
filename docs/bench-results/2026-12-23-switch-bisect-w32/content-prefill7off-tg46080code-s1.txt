@@ -1,0 +1,321 @@
+Below is a complete, self-contained implementation followed by a design discussion.
+
+```python
+"""Thread-safe, O(1) least-recently-used (LRU) cache backed by collections.OrderedDict.
+
+Example:
+    >>> cache = LRUCache[str, int](capacity=2)
+    >>> cache.put("a", 1)
+    >>> cache.put("b", 2)
+    >>> cache.get("a")
+    1
+    >>> cache.put("c", 3)  # evicts "b" (least recently used)
+    >>> cache.get("b") is None
+    True
+"""
+
+from __future__ import annotations
+
+import threading
+from collections import OrderedDict
+from contextlib import nullcontext
+from dataclasses import dataclass
+from typing import (
+    Any,
+    Callable,
+    Generic,
+    Iterator,
+    Optional,
+    TypeVar,
+)
+
+K = TypeVar("K")
+V = TypeVar("V")
+
+
+@dataclass(frozen=True, slots=True)
+class CacheStats:
+    """Immutable snapshot of cache activity counters."""
+
+    hits: int = 0
+    misses: int = 0
+    puts: int = 0
+    evictions: int = 0
+
+    @property
+    def lookups(self) -> int:
+        """Total number of get/lookup attempts."""
+        return self.hits + self.misses
+
+    @property
+    def hit_rate(self) -> float:
+        """Fraction of lookups served from cache, in [0.0, 1.0].
+
+        Returns 0.0 when no lookups have been performed.
+        """
+        return self.hits / self.lookups if self.lookups else 0.0
+
+
+class LRUCache(Generic[K, V]):
+    """A fixed-capacity LRU cache with amortized O(1) ``get`` and ``put``.
+
+    Semantics:
+        * ``get``/``put`` refresh the entry's recency (most-recently-used).
+        * When a ``put`` would exceed ``capacity``, the least-recently-used
+          entry is evicted before insertion.
+        * ``None`` is a legal value; use ``__getitem__`` (or ``__contains__``)
+          when a missing key must be distinguishable from a ``None`` value.
+
+    This class is safe for concurrent use when ``thread_safe=True`` (the
+    default). Every public operation holds a single re-entrant lock for its
+    duration, so the collection is never observed mid-mutation. Setting
+    ``thread_safe=False`` removes lock overhead for single-threaded callers
+    but makes the instance unsafe to share.
+
+    Attributes are intentionally not exposed as mutable properties: all state
+    changes go through methods so that recency invariants are maintained.
+    """
+
+    __slots__ = ("_capacity", "_data", "_lock", "_on_evict", "_stats", "_thread_safe")
+
+    def __init__(
+        self,
+        capacity: int,
+        *,
+        thread_safe: bool = True,
+        on_evict: Optional[Callable[[K, V], None]] = None,
+    ) -> None:
+        """Initialise an empty cache.
+
+        Args:
+            capacity: Maximum number of entries to retain. Must be >= 1.
+            thread_safe: If True (default), guard all mutations with a lock.
+            on_evict: Optional callback invoked as ``on_evict(key, value)`` for
+                each evicted entry. Callback errors are propagated to the
+                caller of the mutating operation; keep callbacks cheap and
+                side-effect-tolerant.
+
+        Raises:
+            TypeError: If ``capacity`` is not an int, or ``on_evict`` is not
+                callable when provided.
+            ValueError: If ``capacity`` is less than 1.
+        """
+        if isinstance(capacity, bool) or not isinstance(capacity, int):
+            raise TypeError("capacity must be an int")
+        if capacity < 1:
+            raise ValueError(f"capacity must be >= 1, got {capacity!r}")
+        if on_evict is not None and not callable(on_evict):
+            raise TypeError("on_evict must be callable or None")
+
+        self._capacity: int = capacity
+        self._thread_safe: bool = thread_safe
+        self._on_evict = on_evict
+        # OrderedDict maintains a dict plus a doubly-linked recency list;
+        # both move_to_end() and popitem(last=False) are O(1).
+        self._data: "OrderedDict[K, V]" = OrderedDict()
+        self._lock = threading.RLock() if thread_safe else nullcontext()
+        self._stats = CacheStats()
+
+    # ------------------------------------------------------------------ #
+    # Internal helpers (caller must already hold the lock)
+    # ------------------------------------------------------------------ #
+    def _get_unlocked(self, key: K, default: Optional[V]) -> Optional[V]:
+        try:
+            value = self._data[key]
+        except KeyError:
+            self._stats = CacheStats(
+                hits=self._stats.hits,
+                misses=self._stats.misses + 1,
+                puts=self._stats.puts,
+                evictions=self._stats.evictions,
+            )
+            return default
+        self._data.move_to_end(key)  # refresh recency
+        self._stats = CacheStats(
+            hits=self._stats.hits + 1,
+            misses=self._stats.misses,
+            puts=self._stats.puts,
+            evictions=self._stats.evictions,
+        )
+        return value
+
+    def _put_unlocked(self, key: K, value: V, *, overwrite: bool) -> None:
+        if key in self._data:
+            self._data[key] = value
+            self._data.move_to_end(key)
+            self._stats = CacheStats(
+                hits=self._stats.hits,
+                misses=self._stats.misses,
+                puts=self._stats.puts,
+                evictions=self._stats.evictions,
+            )
+            return
+        if len(self._data) >= self._capacity:
+            oldest_key, oldest_value = self._data.popitem(last=False)
+            self._stats = CacheStats(
+                hits=self._stats.hits,
+                misses=self._stats.misses,
+                puts=self._stats.puts,
+                evictions=self._stats.evictions + 1,
+            )
+            if self._on_evict is not None:
+                self._on_evict(oldest_key, oldest_value)
+        self._data[key] = value
+        self._data.move_to_end(key)
+        self._stats = CacheStats(
+            hits=self._stats.hits,
+            misses=self._stats.misses,
+            puts=self._stats.puts + 1,
+            evictions=self._stats.evictions,
+        )
+
+    # ------------------------------------------------------------------ #
+    # Public API
+    # ------------------------------------------------------------------ #
+    @property
+    def capacity(self) -> int:
+        """Maximum number of entries this cache will retain."""
+        return self._capacity
+
+    def get(self, key: K, default: Optional[V] = None) -> Optional[V]:
+        """Return the value for ``key``, or ``default`` if absent.
+
+        A successful lookup marks ``key`` as most-recently-used.
+        """
+        with self._lock:
+            return self._get_unlocked(key, default)
+
+    def put(self, key: K, value: V) -> None:
+        """Insert or update ``key``, evicting the LRU entry if at capacity."""
+        with self._lock:
+            self._put_unlocked(key, value, overwrite=True)
+
+    def setdefault(self, key: K, default: V) -> V:
+        """Return the value for ``key``, inserting ``default`` if absent."""
+        with self._lock:
+            if key in self._data:
+                self._data.move_to_end(key)
+                return self._data[key]
+            self._put_unlocked(key, default, overwrite=True)
+            return default
+
+    def peek(self, key: K, default: Optional[V] = None) -> Optional[V]:
+        """Return the value for ``key`` without altering recency or stats."""
+        with self._lock:
+            return self._data.get(key, default)
+
+    def delete(self, key: K) -> bool:
+        """Remove ``key`` if present. Return True if it was removed."""
+        with self._lock:
+            try:
+                del self._data[key]
+            except KeyError:
+                return False
+            return True
+
+    def clear(self) -> None:
+        """Drop all entries. Statistics are preserved."""
+        with self._lock:
+            self._data.clear()
+
+    def stats(self) -> CacheStats:
+        """Return a snapshot of hit/miss/put/eviction counters."""
+        with self._lock:
+            return self._stats
+
+    def reset_stats(self) -> None:
+        """Zero all counters (entries are retained)."""
+        with self._lock:
+            self._stats = CacheStats()
+
+    def items(self) -> "list[tuple[K, V]]":
+        """Return a snapshot list of ``(key, value)`` pairs, MRU order first.
+
+        Recency is *not* modified by this call.
+        """
+        with self._lock:
+            return list(reversed(self._data.items()))
+
+    def keys(self) -> "list[K]":
+        """Return a snapshot list of keys, MRU order first."""
+        with self._lock:
+            return list(reversed(list(self._data.keys())))
+
+    def values(self) -> "list[V]":
+        """Return a snapshot list of values, MRU order first."""
+        with self._lock:
+            return list(reversed(list(self._data.values())))
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._data)
+
+    def __contains__(self, key: object) -> bool:
+        with self._lock:
+            return key in self._data  # deliberate: does not update recency
+
+    def __iter__(self) -> "Iterator[K]":
+        with self._lock:
+            return iter(list(reversed(list(self._data.keys()))))
+
+    def __getitem__(self, key: K) -> V:
+        with self._lock:
+            value = self._get_unlocked(key, default=None)
+            if key not in self._data:
+                raise KeyError(key)
+            return value  # type: ignore[return-value]
+
+    def __setitem__(self, key: K, value: V) -> None:
+        self.put(key, value)
+
+    def __delitem__(self, key: K) -> None:
+        with self._lock:
+            del self._data[key]
+
+    def __repr__(self) -> str:  # pragma: no cover - debug aid
+        with self._lock:
+            return (
+                f"<LRUCache capacity={self._capacity} "
+                f"size={len(self._data)} hits={self._stats.hits} "
+                f"misses={self._stats.misses} evictions={self._stats.evictions}>"
+            )
+
+    # Pickling: locks are not serialisable, so drop and recreate them.
+    def __getstate__(self) -> dict:  # type: ignore[type-arg]
+        with self._lock:
+            state = {
+                "capacity": self._capacity,
+                "items": list(self._data.items()),
+                "stats": self._stats,
+                "thread_safe": self._thread_safe,
+            }
+        return state
+
+    def __setstate__(self, state: dict) -> None:  # type: ignore[type-arg]
+        object.__setattr__(self, "_capacity", state["capacity"])
+        object.__setattr__(self, "_thread_safe", state["thread_safe"])
+        object.__setattr__(self, "_lock", threading.RLock() if state["thread_safe"] else nullcontext())
+        object.__setattr__(self, "_on_evict", None)
+        object.__setattr__(self, "_stats", state["stats"])
+        self._data = OrderedDict(state["items"])
+
+
+if __name__ == "__main__":
+    cache: LRUCache[str, int] = LRUCache(capacity=2)
+    cache.put("a", 1)
+    cache.put("b", 2)
+    assert cache.get("a") == 1          # "a" becomes most recent
+    cache.put("c", 3)                    # evicts "b"
+    assert cache.get("b") is None
+    assert cache.keys() == ["c", "a"]
+    print(cache)
+    print(cache.stats())
+```
+
+### Design choices
+
+**Why `OrderedDict` and not a plain `dict`.** Since Python 3.7 a plain dict preserves insertion order, but it lacks `move_to_end()` and `popitem(last=False)`. `OrderedDict` maintains a dict *plus* a doubly-linked list of entries, so promoting an existing key is a constant-time pointer relink and dropping the oldest key is a constant-time tail unlink. That gives true O(1) for both `get` and `put` with no hashing of keys into a separate structure, no heap of timestamps, and no background sweep. A hand-rolled hashmap-plus-doubly-linked-list (the classic interview solution) is equally O(1) but roughly 100 lines of pointer arithmetic and a much larger surface for off-by-one bugs; `OrderedDict` is the C-implemented, well-tested version of that structure, so it is the right default unless profiling proves the linked-list overhead matters.
+
+**Recency semantics.** Both reads and writes refresh recency, which matches how callers usually reason about "recently used." Two deliberate exceptions: `__contains__` and `peek()` are non-mutating observers. A membership test that silently promoted keys would make `if k in cache: cache[k]` promote twice and would make iteration-order debugging confusing, so inspection stays read-only.
+
+**Missing-value signalling.** `get()` returns `Optional[V]` with a caller-supplied default because that is the ergonomic mapping-like contract; `__getitem__`

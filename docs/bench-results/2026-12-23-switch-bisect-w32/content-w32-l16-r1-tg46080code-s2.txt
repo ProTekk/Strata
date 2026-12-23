@@ -1,0 +1,217 @@
+```python
+"""A production-quality, thread-safe LRU (Least-Recently-Used) cache.
+
+This module provides :class:`LRUCache`, a fixed-capacity key/value cache that
+evicts the least-recently-used entry when it exceeds its configured capacity.
+Both :meth:`LRUCache.get` and :meth:`LRUCache.put` run in O(1) average time by
+combining a dictionary for key lookup with :class:`collections.OrderedDict` to
+maintain usage ordering.
+
+Example:
+    >>> cache = LRUCache[int, str](capacity=2)
+    >>> cache.put(1, "one")
+    >>> cache.put(2, "two")
+    >>> cache.get(1)
+    'one'
+    >>> cache.put(3, "three")  # evicts key 2 (least recently used)
+    >>> cache.get(2) is None
+    True
+"""
+
+from __future__ import annotations
+
+import threading
+from collections import OrderedDict
+from typing import Generic, Hashable, Optional, TypeVar
+
+K = TypeVar("K", bound=Hashable)
+V = TypeVar("V")
+
+
+class LRUCache(Generic[K, V]):
+    """An LRU cache with O(1) ``get`` and ``put`` operations.
+
+    The cache stores at most ``capacity`` items. When a new item is inserted and
+    the cache is already full, the least-recently-used item is evicted. "Recent
+    use" is updated by both reads (:meth:`get`) and writes (:meth:`put`).
+
+    This implementation is thread-safe: all public methods acquire an internal
+    re-entrant lock, so it is safe to share a single instance across threads.
+
+    Attributes:
+        capacity: The maximum number of items the cache may hold. Must be a
+            positive integer.
+    """
+
+    __slots__ = ("_capacity", "_data", "_lock", "_hits", "_misses")
+
+    def __init__(self, capacity: int) -> None:
+        """Initialize an empty LRU cache.
+
+        Args:
+            capacity: Maximum number of entries to retain. Must be > 0.
+
+        Raises:
+            ValueError: If ``capacity`` is not a positive integer.
+        """
+        if not isinstance(capacity, int) or isinstance(capacity, bool):
+            raise TypeError("capacity must be an integer")
+        if capacity <= 0:
+            raise ValueError("capacity must be a positive integer")
+
+        self._capacity: int = capacity
+        self._data: "OrderedDict[K, V]" = OrderedDict()
+        # Re-entrant lock allows safe re-entry from public wrappers below.
+        self._lock = threading.RLock()
+        self._hits: int = 0
+        self._misses: int = 0
+
+    # ------------------------------------------------------------------ #
+    # Public API
+    # ------------------------------------------------------------------ #
+    def get(self, key: K, default: Optional[V] = None) -> Optional[V]:
+        """Retrieve the value for ``key`` and mark it as recently used.
+
+        Args:
+            key: The key to look up.
+            default: Value returned when ``key`` is not present. Defaults to
+                ``None``.
+
+        Returns:
+            The cached value, or ``default`` if the key is absent.
+        """
+        with self._lock:
+            if key not in self._data:
+                self._misses += 1
+                return default
+
+            # Mark as recently used: remove and re-insert at the newest end.
+            self._data.move_to_end(key)
+            self._hits += 1
+            return self._data[key]
+
+    def put(self, key: K, value: V) -> None:
+        """Insert or update ``key`` with ``value``, evicting if necessary.
+
+        If the key already exists, its value is updated and it becomes the most
+        recently used entry. If the key is new and the cache is at capacity, the
+        least-recently-used entry is evicted to make room.
+
+        Args:
+            key: The key to store.
+            value: The value to associate with ``key``.
+        """
+        with self._lock:
+            if key in self._data:
+                # Update existing value and refresh recency.
+                self._data.move_to_end(key)
+                self._data[key] = value
+                return
+
+            # New key: enforce capacity before insertion.
+            if len(self._data) >= self._capacity:
+                # popitem(last=False) removes the oldest (least recently used).
+                self._data.popitem(last=False)
+
+            self._data[key] = value
+
+    def __contains__(self, key: K) -> bool:
+        """Return whether ``key`` is present without affecting recency.
+
+        Args:
+            key: The key to test.
+
+        Returns:
+            ``True`` if the key is cached, otherwise ``False``.
+        """
+        with self._lock:
+            return key in self._data
+
+    def __len__(self) -> int:
+        """Return the current number of cached entries.
+
+        Returns:
+            The number of items currently stored.
+        """
+        with self._lock:
+            return len(self._data)
+
+    def clear(self) -> None:
+        """Remove all entries from the cache and reset statistics."""
+        with self._lock:
+            self._data.clear()
+            self._hits = 0
+            self._misses = 0
+
+    def keys(self) -> "list[K]":
+        """Return cached keys ordered from least to most recently used.
+
+        This does **not** modify recency. The first element is the entry that
+        would be evicted next.
+
+        Returns:
+            A snapshot list of keys.
+        """
+        with self._lock:
+            return list(self._data.keys())
+
+    def stats(self) -> "dict[str, float]":
+        """Return hit/miss counters and the current hit ratio.
+
+        Returns:
+            A dictionary with ``hits``, ``misses``, and ``hit_ratio``.
+        """
+        with self._lock:
+            total = self._hits + self._misses
+            ratio = (self._hits / total) if total else 0.0
+            return {
+                "hits": self._hits,
+                "misses": self._misses,
+                "hit_ratio": ratio,
+            }
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        with self._lock:
+            return (
+                f"LRUCache(capacity={self._capacity}, "
+                f"size={len(self._data)}, hits={self._hits}, "
+                f"misses={self._misses})"
+            )
+
+
+# ---------------------------------------------------------------------- #
+# Usage example
+# ---------------------------------------------------------------------- #
+def _example() -> None:
+    """Demonstrate basic LRU behavior."""
+    cache: LRUCache[int, str] = LRUCache(capacity=2)
+
+    cache.put(1, "alpha")
+    cache.put(2, "beta")
+
+    # Reading key 1 makes key 2 the least-recently-used entry.
+    assert cache.get(1) == "alpha"
+
+    # Inserting key 3 evicts key 2 (the least recently used).
+    cache.put(3, "gamma")
+
+    assert cache.get(2) is None      # evicted
+    assert cache.get(1) == "alpha"   # still present
+    assert cache.get(3) == "gamma"   # newly added
+    assert len(cache) == 2
+
+    print("Stats:", cache.stats())
+    print("Keys (LRU order):", cache.keys())
+
+
+if __name__ == "__main__":
+    _example()
+```
+
+## Explanation of Design Choices
+
+The core of this implementation pairs a standard `dict`-like lookup with `collections.OrderedDict` to achieve O(1) amortized `get` and `put` operations. A plain dictionary alone cannot evict the least-recently-used entry efficiently, because finding that entry would require scanning all items (O(n)). `OrderedDict` maintains an internal doubly-linked structure that tracks insertion/access order, so two operations make the cache efficient: `move_to_end(key)` promotes a key to the "most recently used" end in O(1), and `popitem(last=False)` removes the oldest entry in O(1). On a cache miss during `put`, I evict with `popitem(last=False)` *before* inserting, which guarantees the size never exceeds `capacity`.
+
+Several production-quality features were added deliberately. First, **thread safety**: every public method acquires a `threading.RLock`, so a single cache instance can be shared across concurrent worker threads. A re-entrant lock was chosen to allow internal method composition without deadlock risk. Second, **strong typing**: the class is generic over key (`Hashable`-bound) and value types via `TypeVar`, and all signatures carry precise annotations, enabling static analysis by mypy and better IDE support. Third, **defensive validation**: the constructor rejects non-integer and non-positive capacities, failing fast at construction rather than producing subtle misbehavior later.
+
+I intentionally excluded reads from changing membership but included them in recency, matching standard LRU semantics where a `get` counts as "use." Non-mutating helpers like `__contains__`, `__len__`, and `keys()` let callers introspect state without perturbing eviction order—an important property for observability. The `stats()` method exposes hit/miss counters and a hit ratio, which is essential for tuning capacity in real telemetry or caching workloads. Finally, `__slots__` reduces per-instance memory overhead, and a full runnable example with assertions in `_example()` serves as both documentation and a self-check.

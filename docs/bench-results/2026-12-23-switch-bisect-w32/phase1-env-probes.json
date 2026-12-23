@@ -1,0 +1,42 @@
+{
+ "qsa_merge_daily_parity-default": {
+  "rc": 1,
+  "tail": [
+   "[q4_0] 294 cases, bit-identical (0 differ)",
+   "[k8v4] 292 cases, bit-identical (0 differ)",
+   "qsa_merge_daily_parity: 1172 cases, 237 differ, 14173368 nonzero output values in all -> FAIL"
+  ]
+ },
+ "qsa_merge_daily_parity-STRATA_ATTN_PF=0": {
+  "rc": 1,
+  "tail": [
+   "[q4_0] 294 cases, bit-identical (0 differ)",
+   "[k8v4] 292 cases, bit-identical (0 differ)",
+   "qsa_merge_daily_parity: 1172 cases, 237 differ, 14173368 nonzero output values in all -> FAIL"
+  ]
+ },
+ "qsa_merge_daily_parity-STRATA_SM86_PERF=0": {
+  "rc": 1,
+  "tail": [
+   "[q4_0] 294 cases, bit-identical (0 differ)",
+   "[k8v4] 292 cases, bit-identical (0 differ)",
+   "qsa_merge_daily_parity: 1172 cases, 237 differ, 14173368 nonzero output values in all -> FAIL"
+  ]
+ },
+ "cvec_parity-default": {
+  "rc": 1,
+  "tail": [
+   "add",
+   "  add is h + d in every stream (bitwise)                             ok",
+   "cvec_parity: 2 FAILED"
+  ]
+ },
+ "cvec_parity-STRATA_SM86_PERF=0": {
+  "rc": 1,
+  "tail": [
+   "add",
+   "  add is h + d in every stream (bitwise)                             ok",
+   "cvec_parity: 2 FAILED"
+  ]
+ }
+}

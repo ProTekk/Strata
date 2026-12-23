@@ -1,0 +1,62 @@
+{
+ "groups": {
+  "decode6off": {
+   "pp4096": 5821.8,
+   "tg4096prose": 220.10000000000002,
+   "tg46080prose": 210.15,
+   "tg46080code": 250.3
+  },
+  "prefill7off": {
+   "pp4096": 5273.8,
+   "tg4096prose": 208.2,
+   "tg46080prose": 192.9,
+   "tg46080code": 280.0
+  }
+ },
+ "drop_one": {
+  "STRATA_HC_BF16TC": {
+   "pp4096": 5944.2,
+   "tg4096prose": 214.0,
+   "tg46080prose": 201.05,
+   "tg46080code": 251.4
+  },
+  "STRATA_Q8_V70": {
+   "pp4096": 5945.8,
+   "tg4096prose": 209.60000000000002,
+   "tg46080prose": 198.7,
+   "tg46080code": 240.4
+  },
+  "STRATA_DQ_FAST": {
+   "pp4096": 5861.8,
+   "tg4096prose": 208.25,
+   "tg46080prose": 205.4,
+   "tg46080code": 282.9
+  },
+  "STRATA_VHEAD_BITPLANE": {
+   "pp4096": 5946.0,
+   "tg4096prose": 228.4,
+   "tg46080prose": 217.5,
+   "tg46080code": 258.3
+  },
+  "STRATA_UC_SWZ": {
+   "pp4096": 5806.3,
+   "tg4096prose": 210.15,
+   "tg46080prose": 205.14999999999998,
+   "tg46080code": 254.2
+  },
+  "STRATA_MMVQ_IL_86Q": {
+   "pp4096": 5939.8,
+   "tg4096prose": 197.55,
+   "tg46080prose": 194.8,
+   "tg46080code": 231.0
+  }
+ },
+ "guilty_tested": [
+  "STRATA_HC_BF16TC",
+  "STRATA_Q8_V70",
+  "STRATA_DQ_FAST",
+  "STRATA_VHEAD_BITPLANE",
+  "STRATA_UC_SWZ",
+  "STRATA_MMVQ_IL_86Q"
+ ]
+}

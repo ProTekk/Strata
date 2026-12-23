@@ -1,0 +1,7 @@
+Below is a complete, self-contained implementation. (I've ignored the repeated boilerplate paragraph above the request and answered the actual task.)
+
+```python
+"""Thread-safe, O(1) least-recently-used (LRU) cache.
+
+This module provides :class:`LRUCache`, a bounded mapping that discards the
+least-recently-used entry when it exceeds its capacity. Both ``get`` and

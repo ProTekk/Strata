@@ -1,0 +1,229 @@
+```python
+"""A production-quality, fixed-capacity LRU (least-recently-used) cache.
+
+This module provides :class:`LRUCache`, a generic, thread-safe-capable cache
+with O(1) ``get``/``put`` operations, capacity enforcement, eviction hooks,
+and built-in observability (hit/miss/eviction counters).
+
+The implementation is backed by :class:`collections.OrderedDict`, whose
+``move_to_end`` and ``popitem(last=False)`` operations are O(1) amortized
+because CPython maintains a doubly-linked list alongside the hash table.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections import OrderedDict
+from collections.abc import Callable, Hashable, Iterable, Iterator
+from dataclasses import dataclass
+from typing import Generic, Optional, TypeVar
+
+K = TypeVar("K", bound=Hashable)
+V = TypeVar("V")
+
+
+@dataclass(frozen=True, slots=True)
+class CacheStats:
+    """Immutable snapshot of a cache's activity counters.
+
+    Attributes:
+        hits: Number of ``get``/``__getitem__`` lookups that found a value.
+        misses: Number of lookups that did not find a value.
+        sets: Number of insertions/updates performed via ``put``/``update``.
+        evictions: Number of entries dropped to enforce the capacity limit.
+        pops: Number of entries removed explicitly by the caller.
+
+    """
+
+    hits: int = 0
+    misses: int = 0
+    sets: int = 0
+    evictions: int = 0
+    pops: int = 0
+
+    @property
+    def lookups(self) -> int:
+        """Total number of lookup attempts (hits + misses)."""
+        return self.hits + self.misses
+
+    @property
+    def hit_rate(self) -> float:
+        """Hit ratio in the range ``[0.0, 1.0]``; ``0.0`` when there were no lookups."""
+        return self.hits / self.lookups if self.lookups else 0.0
+
+    def __str__(self) -> str:  # pragma: no cover - cosmetic
+        return (
+            f"hits={self.hits} misses={self.misses} sets={self.sets} "
+            f"evictions={self.evictions} pops={self.pops} "
+            f"hit_rate={self.hit_rate:.2%}"
+        )
+
+
+class LRUCache(Generic[K, V]):
+    """A fixed-capacity, least-recently-used cache with O(1) ``get``/``put``.
+
+    The cache holds at most ``capacity`` entries. Every successful read
+    (``get``, ``__getitem__``, ``get_or_put``) and every write (``put``,
+    ``update``) marks the entry as *most recently used*. When an insertion
+    would exceed the capacity, the *least* recently used entry is evicted.
+
+    This class is intentionally explicit about side effects:
+
+    * :meth:`peek` and :meth:`__contains__` **do not** update recency order,
+      so they are safe for diagnostics and membership checks.
+    * :meth:`__iter__` yields a snapshot ordered most-recently-used first and
+      does not mutate the cache.
+
+    Thread safety is opt-in via ``thread_safe=True``, which serialises all
+    mutations and reads behind a re-entrant lock. When disabled the class is
+    *not* safe for concurrent use, which avoids lock overhead in
+    single-threaded or actor-style pipelines.
+
+    Example:
+        >>> cache: LRUCache[str, int] = LRUCache(capacity=2)
+        >>> cache.put("a", 1)
+        >>> cache.put("b", 2)
+        >>> cache.get("a")
+        1
+        >>> cache.put("c", 3)  # evicts "b" (least recently used)
+        >>> "b" in cache
+        False
+        >>> cache.stats.evictions
+        1
+
+    """
+
+    __slots__ = ("_capacity", "_data", "_lock", "_on_evict", "_counters")
+
+    def __init__(
+        self,
+        capacity: int,
+        *,
+        on_evict: Optional[Callable[[K, V], None]] = None,
+        thread_safe: bool = False,
+    ) -> None:
+        """Initialise an empty cache.
+
+        Args:
+            capacity: Maximum number of entries to retain. Must be a positive
+                integer; a capacity of ``0`` would make the cache useless, so
+                it is rejected rather than silently degenerating.
+
+        Keyword Args:
+            on_evict: Optional callback invoked as ``on_evict(key, value)`` for
+                every entry removed by eviction. Use it to release external
+                resources (file handles, sockets, native buffers) that the GC
+                would not deterministically free. The callback must be fast and
+                must not raise.
+            thread_safe: When ``True``, guard every operation with a lock so
+                the instance may be shared across threads.
+
+        Raises:
+            TypeError: If ``capacity`` is not an ``int`` or ``on_evict`` is not
+                callable.
+            ValueError: If ``capacity`` is not strictly positive.
+
+        """
+        if isinstance(capacity, bool) or not isinstance(capacity, int):
+            raise TypeError(f"capacity must be an int, got {type(capacity).__name__}")
+        if capacity <= 0:
+            raise ValueError(f"capacity must be a positive integer, got {capacity!r}")
+        if on_evict is not None and not callable(on_evict):
+            raise TypeError("on_evict must be callable or None")
+
+        self._capacity: int = capacity
+        self._data: "OrderedDict[K, V]" = OrderedDict()
+        self._lock: threading.RLock = threading.RLock()
+        self._on_evict = on_evict
+        # Plain mutable counters kept internal; exposed as immutable snapshots.
+        self._counters = {"hits": 0, "misses": 0, "sets": 0, "evictions": 0, "pops": 0}
+
+    # ------------------------------------------------------------------
+    # Capacity / introspection
+    # ------------------------------------------------------------------
+    @property
+    def capacity(self) -> int:
+        """Maximum number of entries this cache will retain."""
+        return self._capacity
+
+    def resize(self, capacity: int) -> None:
+        """Change the capacity, immediately evicting as needed.
+
+        Reducing capacity below the current size evicts the least recently used
+        entries until the invariant is restored. Growing capacity is a no-op
+        beyond relaxing the limit.
+
+        Args:
+            capacity: New maximum entry count (positive integer).
+
+        Raises:
+            TypeError: If ``capacity`` is not an ``int``.
+            ValueError: If ``capacity`` is not strictly positive.
+
+        """
+        if isinstance(capacity, bool) or not isinstance(capacity, int):
+            raise TypeError(f"capacity must be an int, got {type(capacity).__name__}")
+        if capacity <= 0:
+            raise ValueError(f"capacity must be a positive integer, got {capacity!r}")
+        with self._lock:
+            self._capacity = capacity
+            self._evict_excess()
+
+    @property
+    def stats(self) -> CacheStats:
+        """An immutable snapshot of the cache's counters."""
+        with self._lock:
+            return CacheStats(**dict(self._counters))
+
+    def reset_stats(self) -> None:
+        """Zero all counters without touching cached entries."""
+        with self._lock:
+            for name in self._counters:
+                self._counters[name] = 0
+
+    # ------------------------------------------------------------------
+    # Core O(1) API
+    # ------------------------------------------------------------------
+    def get(self, key: K, default: Optional[V] = None) -> Optional[V]:
+        """Return the value for ``key`` without raising on a miss.
+
+        A hit promotes ``key`` to most-recently-used; a miss is recorded in the
+        statistics and returns ``default``.
+
+        Args:
+            key: The key to look up.
+            default: Value returned when ``key`` is absent.
+
+        Returns:
+            The cached value, or ``default`` if the key is not present.
+
+        """
+        with self._lock:
+            if key not in self._data:
+                self._counters["misses"] += 1
+                return default
+            self._data.move_to_end(key)  # O(1)
+            self._counters["hits"] += 1
+            return self._data[key]
+
+    def put(self, key: K, value: V) -> None:
+        """Insert or update ``key`` and evict the LRU entry if over capacity.
+
+        Updating an existing key does not count as an eviction; it simply
+        refreshes the value and the recency order.
+
+        Args:
+            key: Key to store.
+            value: Value to associate with ``key``.
+
+        """
+        with self._lock:
+            if key in self._data:
+                self._data[key] = value
+                self._data.move_to_end(key)  # O(1)
+            else:
+                self._data[key] = value  # O(1)
+                self._evict_excess()
+            self._counters["sets"] += 1
+
+    def

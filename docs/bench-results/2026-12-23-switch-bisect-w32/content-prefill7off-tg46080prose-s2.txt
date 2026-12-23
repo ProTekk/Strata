@@ -1,0 +1,63 @@
+## 1. Foundational context: roles, terms, and the guarantees Raft is built on
+
+Raft decomposes consensus into three largely independent sub-problems: **leader election**, **log replication**, and **safety** (the set of properties that make replicated state machines behave like a single deterministic machine). The replication path you asked about only makes sense once the following primitives are fixed.
+
+- **Terms** are monotonically increasing logical clock values. Every RPC carries the sender's term. If a server sees a term higher than its own, it advances its own term and reverts to follower state. If it sees a term lower than its own, it rejects the RPC — this is how stale leaders get deposed after a partition heals.
+- **Persistent state** on every server includes `currentTerm`, `votedFor`, and the log itself. Volatile state includes `commitIndex`, `lastApplied`, and per-follower replication state on the leader (`nextIndex[]`, `matchIndex[]`).
+- **Log Matching Property**: if two logs contain an entry with the same index *and* the same term, then all preceding entries are identical. This is enforced by the `prevLogIndex`/`prevLogTerm` consistency check in every AppendEntries RPC, and it is the single mechanism that resolves all conflicts.
+- **Leader Completeness**: if an entry is committed in term *T*, then no leader in a later term can lack that entry. This depends on the *Election Restriction* — a candidate must have an up-to-date log (its `(lastLogTerm, lastLogIndex)` must be at least as recent as the voter's) to win votes. Raft does not require the candidate's log to be byte-identical to the voter's, only that the voter's last entry is not more up-to-date. This is what guarantees that a newly elected leader carries every committed entry.
+
+Raft's replication model is **strong leader-driven**: all writes go through the leader. There is no peer-to-peer proposal racing, no "prepare" phase, and no separate commit message channel. A client request is appended to the leader's log, replicated, and committed in one pass.
+
+## 2. The replication loop, step by step
+
+1. **Client → leader.** The client sends a command to the leader (which may be stale — a partitioned former leader may still believe it is leader). The leader appends the entry to its own log at index *i*, assigns term *T*, and persists it to stable storage (WAL fsync policy varies by implementation; the paper requires persistence before the entry can be counted, and most production systems pipeline multiple appends per fsync group).
+
+2. **AppendEntries fan-out.** The leader issues `AppendEntries` RPCs to every follower **in parallel**, not serially. Each RPC carries:
+   - `prevLogIndex` and `prevLogTerm` — the entries immediately preceding the new ones, used for the consistency check;
+   - `entries[]` — zero or more new entries (batching is essential for throughput);
+   - `leaderCommit` — the leader's current commit index, so followers can advance their own `commitIndex` and apply entries.
+
+   The `entries` field is allowed to be empty; in that case the RPC is a **heartbeat**, sent at most every `heartbeatInterval` (typically electionTimeout/10) to suppress follower elections and assert leadership.
+
+3. **Follower acceptance.** The follower checks `prevLogIndex`/`prevLogTerm` against its own log:
+   - If they match, it appends the new entries, discarding any conflicting suffix at that index (the conflict-resolution rule, §3 below), persists, and replies success.
+   - If they do not match, it replies with a failure, and the leader **decrements** `nextIndex` and retries. This is the entire backoff mechanism — Raft does not use round-trip timing or exponential backoff; it uses log position.
+
+4. **`nextIndex` optimization (§5.3 of the paper).** Because followers reject only on mismatch, a naive implementation would decrement `nextIndex` by one per RPC, which is O(n) in the distance. Raft instead lets the leader optimistically increment `nextIndex` after a *successful* append, so a follower that is only a few entries behind catches up in a handful of RPCs. Multiple in-flight `AppendEntries` per follower are permitted, which is what makes the pipeline deep enough to saturate a WAN link.
+
+5. **`matchIndex` tracking.** The leader records, for each follower, the highest index known to be replicated. `matchIndex` is used for two things: deciding whether an entry has reached a majority, and — together with `commitIndex` — driving `leaderCommit` propagation.
+
+6. **Commit.** An entry is **committed** once it is stored on a majority of servers *and* the leader can prove it will appear in the logs of all future leaders. The leader applies committed entries to its state machine in log order, advancing `lastApplied`. Crucially, **a committed entry is never un-committed** — this is the invariant that makes the whole system monotonic.
+
+7. **Client reply.** The leader responds to the client once the entry is applied.
+
+## 3. Conflict resolution: how the leader's log wins
+
+Raft's conflict model is deliberately asymmetric: **the leader never deletes or overwrites its own log entries; followers are forced to conform.** This is what makes the consistency check tractable and what guarantees Leader Completeness.
+
+The consistency check operates on a single index at a time. When a follower rejects at `prevLogIndex = p` with `prevLogTerm = t`:
+- The leader decrements `nextIndex` to *p* − 1 and re-sends. The follower will either accept (if it has an entry at *p* − 1 with term *t*) or reject again. This walks the leader's log backwards until a matching entry is found.
+- At the first matching point, the follower **deletes every entry at that index and beyond** and appends the leader's. Any entries the follower had that the leader lacks — from a previous leader, from a stale term, or from an aborted proposal — are simply gone.
+
+This is what the paper calls the *conflict resolution* rule, and it is why a Raft cluster does not need a merge protocol, vector clocks, or per-entry conflict metadata. Divergence is not resolved; it is **overwritten** by the authority holder.
+
+### The Figure 8 subtlety and prior-term entries
+
+The original paper's Figure 8 illustrates the one place where naive reasoning breaks: a leader cannot safely conclude that an entry from a *previous* term is committed merely because it exists on a majority of servers. The scenario is that the entry was stored on a majority but then overwritten on one of those servers by a later leader, while a later-term entry propagated to a different majority. The entry could therefore be missing from some log.
+
+Raft's resolution is a two-part rule:
+1. **The leader only ever commits entries from its own current term directly.** Once an entry from term *T* is on a majority, it is committed.
+2. **All entries preceding a committed entry are implicitly committed**, including entries from prior terms — because those entries are present in every log that contains the committed entry (by the log matching property and the fact that the leader's log is a prefix-consistent sequence).
+
+This means a leader that has been partitioned away may leave behind prior-term entries that never get committed; when it returns and is deposed, those entries are overwritten. That is correct behavior, not a bug: uncommitted entries carry no client-visible meaning.
+
+### Election restriction and the safety net
+
+The second half of conflict resolution lives in election, not replication. Because a candidate must have an up-to-date log to receive votes, and because votes are persisted (`votedFor`), a leader in term *T+1* cannot be elected unless it contains every committed entry from term *T*. This is what converts the "majority stored" signal into a real commitment guarantee. Without the election restriction, Raft would degenerate into a protocol where committed entries could be lost — the classic Byzantine-free but unsafe variant.
+
+In practice, this also means: **a follower that has been down and rejoining will be forced to truncate and re-receive entries**, and if it has been down long enough that the leader has compacted past its position, it will be sent a snapshot instead (§4).
+
+## 4. Snapshotting and log compaction
+
+Logs grow without bound. Raft solves this with **snapshots**: a point-in-time image of the state machine plus the log metadata needed to continue from it. The design goal stated in the paper is that snapshots must be *independently produced on

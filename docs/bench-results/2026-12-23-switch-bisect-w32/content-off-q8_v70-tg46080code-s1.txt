@@ -1,0 +1,17 @@
+Your message contains a long block of repeated telemetry-pipeline text; it doesn't change the ask, so I've treated the final instruction as the task.
+
+```python
+"""A thread-safe, O(1) least-recently-used (LRU) cache built on ``collections.OrderedDict``.
+
+The cache is a drop-in ``MutableMapping``: it supports ``in``, ``del``, ``len()``,
+iteration, ``update()``, ``setdefault()``, and ``pop()``, while guaranteeing
+amortized constant-time lookups and insertions regardless of capacity.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections import OrderedDict
+from collections.abc import Hashable, Iterator, MutableMapping
+from dataclasses import dataclass
+from typing import Callable, Generic, Optional, TypeVar

@@ -1,0 +1,103 @@
+Your message repeated the same paragraph many times before the actual instruction, so I've treated it as filler and answered the request at the end.
+
+## Full implementation
+
+```python
+"""Thread-safe, O(1) least-recently-used (LRU) cache built on ``collections.OrderedDict``.
+
+This module exposes :class:`LRUCache`, a fixed-capacity, in-process cache that evicts
+the least recently used entry whenever an insert would exceed the configured capacity.
+Both ``get`` and ``put`` are O(1) amortized.
+
+Requires Python 3.7+ (``OrderedDict.move_to_end`` is available since 3.1).
+"""
+
+from __future__ import annotations
+
+import threading
+from collections import OrderedDict
+from typing import Generic, Iterator, NamedTuple, Optional, Tuple, TypeVar
+
+KT = TypeVar("KT")
+VT = TypeVar("VT")
+
+
+class CacheStats(NamedTuple):
+    """Point-in-time snapshot of cache counters.
+
+    Attributes:
+        hits: Successful ``get`` calls that returned a cached value.
+        misses: ``get`` calls that fell through to the ``default``.
+        evictions: Entries removed because the cache exceeded ``capacity``.
+        sets: New entries inserted (updates to existing keys are not counted).
+        size: Current number of entries held.
+        capacity: Maximum number of entries the cache will hold.
+        hit_ratio: ``hits / (hits + misses)``; ``0.0`` when no lookups occurred.
+    """
+
+    hits: int
+    misses: int
+    evictions: int
+    sets: int
+    size: int
+    capacity: int
+    hit_ratio: float
+
+
+class LRUCache(Generic[KT, VT]):
+    """A fixed-capacity LRU cache with O(1) ``get`` and ``put``.
+
+    Recency semantics:
+
+    * A successful :meth:`get`, :meth:`__getitem__`, :meth:`put` of an existing key,
+      or :meth:`__setitem__` marks the key as *most recently used*.
+    * Inserting a key that would push the cache past ``capacity`` evicts the
+      *least* recently used key (the oldest in ``OrderedDict`` order).
+    * :meth:`peek` and ``in`` are deliberately **non-promoting**: they observe the
+      cache without changing eviction order. Iteration is likewise non-promoting.
+
+    The instance is safe for concurrent use by multiple threads.
+
+    Example:
+        >>> cache: LRUCache[str, int] = LRUCache(capacity=2)
+        >>> cache.put("a", 1); cache.put("b", 2)
+        >>> cache.get("a")
+        1
+        >>> cache.put("c", 3)          # evicts "b"
+        ('b', 2)
+        >>> "b" in cache, "a" in cache
+        (False, True)
+        >>> cache.stats().evictions
+        1
+    """
+
+    __slots__ = (
+        "_capacity",
+        "_data",
+        "_lock",
+        "_hits",
+        "_misses",
+        "_evictions",
+        "_sets",
+    )
+
+    def __init__(self, capacity: int) -> None:
+        """Create an empty cache.
+
+        Args:
+            capacity: Maximum number of entries to retain. Must be a positive
+                integer; a capacity of ``0`` or less would make the cache useless
+                (every insert would be evicted immediately) and is rejected.
+
+        Raises:
+            TypeError: If ``capacity`` is not an ``int`` (``bool`` is rejected
+                explicitly, since ``isinstance(True, int)`` is ``True``).
+            ValueError: If ``capacity`` is not strictly positive.
+        """
+        if isinstance(capacity, bool) or not isinstance(capacity, int):
+            raise TypeError("capacity must be an int")
+        if capacity <= 0:
+            raise ValueError(f"capacity must be a positive integer, got {capacity!r}")
+
+        self._capacity: int = capacity
+        # Ordered from least-recent

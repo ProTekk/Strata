@@ -1,0 +1,46 @@
+# Raft Leader Replication, Conflict Resolution, and Snapshotting
+
+*(Your message contained a large amount of repeated filler text; I've addressed the substantive request at the end — a full technical treatment of Raft replication.)*
+
+---
+
+## 1. Preconditions: leadership, terms, and quorums
+
+Replication only begins once a server has been elected leader for a **term**. Raft time is divided into arbitrary-length terms of monotonically increasing integers; every RPC carries the sender's term, and any server that learns of a higher term immediately converts to follower state and rejects RPCs stamped with a stale term. Election safety comes from two constraints: a candidate must receive votes from a majority of the cluster, and it may only grant a vote if the candidate's log is **at least as up-to-date** as its own (compared lexicographically by `(lastLogTerm, lastLogIndex)`). This "voting restriction" guarantees that a leader cannot be elected unless it contains every committed entry, and that committed entries never become unreachable.
+
+The elected leader's first act is to immediately append a **no-op entry** of its own term and issue `AppendEntries` heartbeats. This is not merely cosmetic: because Raft only allows a leader to commit an entry from its current term directly, the no-op entry is what establishes that the leader can safely treat prior-term entries as implicitly committed. The leader also sends heartbeats at least as frequently as the election timeout expires (typically heartbeat ≤ ⅓ of the election timeout, e.g., 50 ms heartbeat / 1000 ms election timeout in etcd; the paper suggests 150–300 ms randomized timeouts) so that followers never time out and start spurious elections while the leader is alive.
+
+## 2. The replication mechanics
+
+Every state machine command is a **log entry**: it is appended to the leader's persistent log, then pushed to all followers via `AppendEntries` RPCs. Each `AppendEntries` carries:
+
+- `term` and `leaderId` (for authentication and term fencing — a follower rejects entries from a leader whose term is not ≥ its own, which prevents a partitioned former leader from clobbering state),
+- `prevLogIndex` and `prevLogTerm` — the index and term of the entry *immediately preceding* the new batch, forming the consistency-check anchor,
+- `entries[]` — a batch of zero or more log entries (zero entries = pure heartbeat),
+- `leaderCommit` — the leader's commit index, allowing the follower to advance its own `commitIndex` and apply entries.
+
+The leader maintains per-follower bookkeeping: **`nextIndex[f]`** (the next log index to send to `f`) and **`matchIndex[f]`** (the highest index known to be replicated on `f`, initialized to `prevLogIndex - 1`). When a follower accepts a batch, it performs an idempotent log append, persists it (with an fsync policy appropriate to the durability guarantees chosen), advances `matchIndex[f]`, and replies `success=true`.
+
+Raft requires only **one** successful response per follower for commitment, but implementations aggressively pipeline: the leader does not wait for one round trip before sending the next batch. Batching accumulates client requests across a short window (or until a size limit) into a single group-committed WAL write, which is essential for throughput, since one `fsync` per entry would otherwise dominate commit latency (typically hundreds of microseconds to several milliseconds depending on device).
+
+**Commitment** occurs when the leader determines the entry is stored on a majority of the cluster. It then advances `commitIndex`, delivers entries up to `commitIndex` to the state machine **strictly in log order** (never out of order, never in parallel — this is a correctness requirement, not an optimization), and responds to the client. Followers apply entries independently as `commitIndex` is advanced by the leader.
+
+## 3. Conflict resolution
+
+Raft's central insight is that the leader is authoritative and **repairs** follower logs rather than negotiating. The leader never overwrites or deletes entries in *its own* log; instead, if a follower's log disagrees with the leader's at any index, the leader overwrites the follower's suffix.
+
+The consistency check works as follows. If a follower receives `AppendEntries` whose `prevLogIndex`/`prevLogTerm` does not match a stored entry at that index, it **refuses** the batch and replies `success=false`. This is possible because of the **Log Matching Property** (an invariant enforced by the two-field check at every append): if two logs contain an entry with the same index *and* the same term, then the logs are identical for all preceding entries. A single-anchor check therefore validates an unbounded prefix, rather than requiring a hash of the whole log.
+
+The leader responds to a rejection by **decrementing `nextIndex`** and retrying with the entry that precedes the conflict. Because the follower deletes conflicting entries upon acceptance, eventually the leader will find an index where the logs agree; from that point the follower's log is overwritten with the leader's suffix and becomes consistent.
+
+This naive backtracking is correct but pathological in the common case where the divergence is very old (a follower that was down for hours, or a newly added node). So Raft specifies an optimization: the follower includes in its rejection response the **`conflictIndex`** (the largest index among entries of the conflicting term that it *does* have) and **`conflictTerm`** (that term). The leader then sets:
+
+```
+nextIndex[f] = max(conflictIndex, 1)
+if log[conflictIndex].term != conflictTerm:
+    nextIndex[f] = conflictIndex - 1
+```
+
+Because this jumps directly past the entire conflicting term, log repair converges in **O(1)** steps rather than O(n). This matters in production: a follower that is many thousands of entries behind must not stall the leader's replication loop.
+
+If `nextIndex[f]

@@ -1,0 +1,73 @@
+{
+ "exe": "/home/jacob/strata-aimd/build-aimd16/strata",
+ "cwd": "/home/jacob/strata-aimd",
+ "tokenizer": "/home/jacob/Strata-data/packs/qwen4-ud-iq4xs-hui/tokenizer",
+ "model_name": "qwen4-ud-iq4xs-hui",
+ "drafting": "dflash2",
+ "draft_model": "/home/jacob/Strata-data/dflash2/qwen4-35b-a3b-dflash2-quantmind.q4_0-selq4.pack",
+ "draft_tap": "block-input",
+ "user_args": [
+  "--draft-conf",
+  "0.35"
+ ],
+ "answer_room": false,
+ "reasoning_close_retry": true,
+ "log": "/home/jacob/strata-aimd/strata-qwen4-ud-iq4xs-hui.log",
+ "lib_dirs": [
+  "/usr/local/cuda/bin",
+  "/usr/local/cuda/lib64"
+ ],
+ "port": 9000,
+ "gpu": 0,
+ "gpus_asked": true,
+ "sampling": {
+  "temperature": 1,
+  "top_p": 0.95,
+  "top_k": 20,
+  "min_p": 0
+ },
+ "vram_elastic": false,
+ "env": {
+  "STRATA_ENGINE_NICE": "0",
+  "STRATA_LOOKUP_RAMP": "1",
+  "STRATA_DQ_FAST": "0"
+ },
+ "args": [
+  "--pack",
+  "/home/jacob/Strata-data/packs/qwen4-ud-iq4xs-hui",
+  "--native",
+  "/home/jacob/models/qwen4-ud-iq4xs-hui/ud-iq4xs-hui-trunk40.gguf",
+  "--ple-gguf",
+  "/home/jacob/models/qwen4-unbound-q8/Q8_0/Qwen4-35B-A3B-Unbound-Q8_0-00002-of-00002.gguf",
+  "--expert-profile",
+  "/home/jacob/Strata-data/profiles/expert-profile-qwen4-unbound.bin",
+  "--expert-cache",
+  "auto",
+  "--prefill",
+  "auto",
+  "--max-context",
+  "1048576",
+  "--kv",
+  "int8",
+  "--kv-resident",
+  "16384",
+  "--resident-budget-gib",
+  "44",
+  "--vram-reserve-mib",
+  "391",
+  "--lookup-max-t",
+  "16",
+  "--vision",
+  "--conversation-cache-mib",
+  "20480"
+ ],
+ "vision": {
+  "exe": "/home/jacob/strata-0226-tq/build-vision-gpu/bin/strata-vision",
+  "mmproj": "/home/jacob/Strata-data/models/mmproj-Qwen4-35B-A3B-F16.gguf",
+  "model": "/home/jacob/models/qwen4-ud-iq4xs-hui/ud-iq4xs-hui-trunk40.gguf",
+  "gpu": true,
+  "max_tokens": 1024,
+  "elastic": false
+ },
+ "open_browser": false
+}

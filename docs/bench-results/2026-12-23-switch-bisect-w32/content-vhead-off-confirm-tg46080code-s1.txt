@@ -1,0 +1,90 @@
+```python
+"""A thread-safe, O(1) Least-Recently-Used (LRU) cache built on OrderedDict."""
+
+from __future__ import annotations
+
+import threading
+from collections import OrderedDict
+from typing import Generic, Hashable, Optional, TypeVar
+
+K = TypeVar("K", bound=Hashable)
+V = TypeVar("V")
+
+
+class LRUCache(Generic[K, V]):
+    """A fixed-capacity LRU cache with O(1) ``get`` and ``put`` operations.
+
+    Entries are stored in an :class:`collections.OrderedDict`, which maintains
+    insertion order. The least recently used entry is always at the front of the
+    ordering; on access it is moved to the back. When the cache exceeds its
+    capacity, the front (least recently used) entry is evicted.
+
+    :param capacity: Maximum number of entries the cache may hold. Must be >= 1.
+    :raises ValueError: If ``capacity`` is less than 1.
+
+    Example::
+
+        cache: LRUCache[str, int] = LRUCache(capacity=2)
+        cache.put("a", 1)
+        cache.put("b", 2)
+        cache.get("a")        # returns 1, marks "a" as most recently used
+        cache.put("c", 3)     # evicts "b" (least recently used)
+        cache.get("b")        # returns None
+    """
+
+    def __init__(self, capacity: int) -> None:
+        if capacity < 1:
+            raise ValueError("capacity must be at least 1")
+        self._capacity: int = capacity
+        self._data: "OrderedDict[K, V]" = OrderedDict()
+        self._lock: threading.RLock = threading.RLock()
+
+    def get(self, key: K) -> Optional[V]:
+        """Return the value for ``key`` or ``None`` if absent.
+
+        A successful lookup marks ``key`` as the most recently used entry.
+
+        :param key: The key to look up.
+        :return: The cached value, or ``None`` if the key is not present.
+        """
+        with self._lock:
+            if key not in self._data:
+                return None
+            self._data.move_to_end(key)
+            return self._data[key]
+
+    def put(self, key: K, value: V) -> None:
+        """Insert or update ``key`` with ``value``, evicting if over capacity.
+
+        Updating an existing key refreshes its recency without changing size.
+
+        :param key: The key to store.
+        :param value: The value to associate with ``key``.
+        """
+        with self._lock:
+            if key in self._data:
+                self._data.move_to_end(key)
+                self._data[key] = value
+                return
+            self._data[key] = value
+            if len(self._data) > self._capacity:
+                self._data.popitem(last=False)
+
+    def __len__(self) -> int:
+        """Return the current number of cached entries."""
+        with self._lock:
+            return len(self._data)
+
+    def clear(self) -> None:
+        """Remove all entries from the cache."""
+        with self._lock:
+            self._data.clear()
+```
+
+## Explanation of Design Choices
+
+The core of this implementation rests on `collections.OrderedDict`, which — unlike a plain dict that preserves insertion order only at the point of creation — exposes `move_to_end()` and `popitem(last=False)`. Both are O(1) amortized operations implemented against the underlying doubly-linked-list structure that CPython's ordered dict maintains. This is what gives the cache true constant-time behavior: `get()` promotes a key with `move_to_end()`, while an overflow triggers `popitem(last=False)` to discard the least recently used entry from the front. Rolling your own doubly-linked list plus a hash map would achieve the same complexity, but the standard library version is battle-tested, memory-efficient, and free of pointer-management bugs.
+
+Recency semantics are handled carefully. A successful `get()` marks the entry as most-recently-used, which is the defining property of an LRU policy. `put()` distinguishes between an insert and an update: updating an existing key does not grow the collection, so it moves the key to the back and overwrites the value without triggering eviction. Failing to make this distinction would let repeated updates to a single key incorrectly fill and thrash the cache.
+
+Capacity is validated eagerly in the constructor, raising `ValueError` for anything below 1, so misuse fails fast rather than producing silently degenerate behavior. The cache is also made thread-safe with a `threading.RLock`, guarding every public method; a re-entrant lock is used so future internal composition (e.g., a method calling another) cannot deadlock. Finally, the class is generic via `TypeVar`s and fully type-hinted, giving static analyzers and IDEs precise information about key and value types while keeping the API small, predictable, and easy to audit.

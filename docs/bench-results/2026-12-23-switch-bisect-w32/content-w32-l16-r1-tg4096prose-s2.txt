@@ -1,0 +1,28 @@
+The repeated telemetry paragraph didn't include a question, so I'll answer the actual ask: Raft replication, conflict resolution, and snapshotting.
+
+# Raft Leader Replication: A Technical Walkthrough
+
+## 1. Foundations: state, roles, and safety properties
+
+A Raft node maintains a small set of persistent and volatile state. Persistent across restarts: `currentTerm`, `votedFor`, and the log entries themselves. Volatile: `commitIndex`, `lastApplied`, and the in-memory state machine. Every mutation is a log entry of the form `{term, command}` appended at a monotonically increasing index. Durability is non-negotiable: a server must `fsync` its log and term metadata *before* responding to a `RequestVote` or `AppendEntries` RPC, and must persist `currentTerm` before granting a vote, or a restarting server can violate Election Safety.
+
+Raft's guarantees rest on five invariants: Election Safety (at most one leader per term), Leader Append-Only (a leader never overwrites or deletes its own log), Log Matching (if two logs contain an entry with the same index and term, all preceding entries are identical), Leader Completeness (a committed entry appears in the logs of all leaders in subsequent terms), and State Machine Safety (a server that applies an index as the final state of a command will not apply a different value at that index).
+
+## 2. The replication mechanism
+
+Election gives a node leadership; replication is what makes leadership meaningful. The leader maintains two arrays indexed by peer: `nextIndex[i]` (the next log index to send to follower *i*) and `matchIndex[i]` (the highest index known replicated on *i*). Both initialize to `leader.lastIndex + 1` at the moment of election.
+
+The leader then issues `AppendEntries` RPCs containing:
+
+- `term`, `leaderId` — for term checks and staleness detection
+- `prevLogIndex`, `prevLogTerm` — the **consistency check** that anchors the append
+- `entries[]` — zero or more log entries
+- `leaderCommit` — lets followers advance their `commitIndex` without a separate round trip
+
+Empty `AppendEntries` calls function as heartbeats, and the `leaderCommit` field is how followers learn about commits made by other quorum members.
+
+The follower's acceptance rules, in order:
+
+1. Reject if `term < currentTerm`.
+2. Reject if the log does not contain an entry at `prevLogIndex` whose term equals `prevLogTerm`. This is the Log Matching invariant being tested.
+3. If any existing entry conflicts with a new one (same index, different term),
