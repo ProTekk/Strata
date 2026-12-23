@@ -1,0 +1,108 @@
+## LRU Cache — Full Implementation
+
+```python
+"""A thread-safe, O(1) Least-Recently-Used (LRU) cache.
+
+The implementation is built on ``collections.OrderedDict``, which maintains a
+hash table plus a doubly linked list, giving constant-time reordering
+(``move_to_end``) and constant-time eviction of the oldest entry
+(``popitem(last=False)``).
+
+Typical uses: bounding the working set of expensive computations (DNS lookups,
+token/permission resolution, serialized-object decoding, API rate-limit state),
+where an unbounded ``dict`` would grow without limit.
+
+This is *not* a distributed cache, not a TTL cache, and not memory-bounded --
+see the module notes at the bottom of the file.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections import OrderedDict
+from typing import (
+    Any,
+    Callable,
+    Generic,
+    Iterator,
+    NamedTuple,
+    Optional,
+    TypeVar,
+)
+
+KT = TypeVar("KT")  # key type
+VT = TypeVar("VT")  # value type
+
+
+class CacheStats(NamedTuple):
+    """Immutable snapshot of cache telemetry."""
+
+    hits: int
+    misses: int
+    evictions: int
+    size: int
+    maxsize: Optional[int]
+
+    @property
+    def hit_rate(self) -> float:
+        """Hit ratio in ``[0.0, 1.0]``; ``0.0`` when no lookups occurred."""
+        total = self.hits + self.misses
+        return self.hits / total if total else 0.0
+
+
+class _NullLock:
+    """A no-op context manager used when thread safety is disabled."""
+
+    __slots__ = ()
+
+    def __enter__(self) -> None:  # noqa: D105
+        return None
+
+    def __exit__(self, *exc_info: object) -> None:  # noqa: D105
+        return None
+
+
+def _validate_maxsize(value: object) -> None:
+    """Raise ``TypeError``/``ValueError`` for invalid cache capacities."""
+    if value is None:
+        return
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError("maxsize must be an int or None")
+    if value < 1:
+        raise ValueError("maxsize must be >= 1, or None for an unbounded cache")
+
+
+class LRUCache(Generic[KT, VT]):
+    """A fixed-capacity, O(1) Least-Recently-Used cache.
+
+    Behavior:
+
+    * ``get`` / ``__getitem__`` promote the entry to "most recently used".
+    * ``put`` / ``__setitem__`` insert or update, then evict the least recently
+      used entry if the cache exceeds ``maxsize``.
+    * ``__contains__`` and ``peek`` **do not** promote -- they are read-only
+      probes and never cause an eviction cascade.
+    * ``maxsize=None`` creates an unbounded cache (no evictions ever).
+
+    Complexity: ``get``, ``put``, ``pop`` and ``__delitem__`` are O(1) amortized.
+    Memory is bounded by ``maxsize`` entries (not by bytes -- see module notes).
+
+    Example:
+        >>> cache: LRUCache[str, int] = LRUCache(maxsize=2)
+        >>> cache.put("a", 1); cache.put("b", 2)
+        >>> cache.put("c", 3)          # evicts "a"
+        >>> "a" in cache
+        False
+    """
+
+    __slots__ = ("_maxsize", "_store", "_lock", "_hits", "_misses", "_evictions")
+
+    def __init__(
+        self,
+        maxsize: Optional[int],
+        *,
+        thread_safe: bool = True,
+    ) -> None:
+        """Create an empty cache.
+
+        Args:

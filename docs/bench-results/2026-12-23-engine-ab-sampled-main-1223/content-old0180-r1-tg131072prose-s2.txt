@@ -1,0 +1,37 @@
+*(Note: your message contained the same telemetry-pipeline paragraph repeated many times — I've treated that as accidental padding and answered the actual request at the end.)*
+
+# Raft Leader Replication: Log Propagation, Conflict Repair, and Snapshotting
+
+## 1. The leader's authority and internal state
+
+Raft is built around the strong leader paradigm: all client commands enter the system at the leader, which appends them to its local log and pushes them outward. A leader is any server that has won an election for the current term and believes a majority of the cluster is reachable. To do this it maintains, for each peer *i*:
+
+- **`nextIndex[i]`** — the index of the next log entry to send to peer *i*, initialized to `leader.lastLogIndex + 1`.
+- **`matchIndex[i]`** — the highest log index known to be replicated on peer *i* and acknowledged by it, initialized to 0.
+
+On persistent storage every node records `currentTerm`, `votedFor`, and the log itself; in volatile memory it stores `commitIndex` (the highest entry known committed) and `lastApplied` (the highest entry handed to the state machine). The gap between `commitIndex` and `lastApplied` is the apply backlog that drives asynchronous state-machine advancement.
+
+## 2. The replication path
+
+The leader issues an **`AppendEntries`** RPC containing: `term`, `leaderId`, `prevLogIndex`, `prevLogTerm`, the batch of `entries[]` to append, and `leaderCommit`. When `entries[]` is empty the RPC doubles as a heartbeat, which serves two purposes: it suppresses follower elections, and it propagates the leader's commit index so followers can advance their own `commitIndex` and apply.
+
+Two checks make replication safe:
+
+1. **Election restriction.** A candidate's `VoteRequest` carries its last entry's term and index; a vote is granted only if the candidate's log is at least as up to date. This guarantees *leader completeness* — an election winner already holds every committed entry, which is what makes log repair tractable.
+2. **Log matching (the consistency check).** An `AppendEntries` succeeds only if the follower's log contains an entry at `prevLogIndex` whose term equals `prevLogTerm`. Because entries are immutable once appended and each entry's term is monotonically non-decreasing down the log, this check transitively guarantees that *all* preceding entries are identical on both sides. On success the leader sets `matchIndex[i] = prevLogIndex + len(entries)` and `nextIndex[i] = matchIndex[i] + 1`.
+
+Committing is a separate, second pass. The leader advances `commitIndex` when an entry it has appended in its **current term** has been stored by a majority. Raft is careful here: a leader must never conclude that an entry from a *previous* term is committed merely by counting replicas, and the leader appends a no-op on election so that "committed" entries can be disambiguated from those merely replicated. Followers then clamp `commitIndex = min(leaderCommit, last new entry index)` and apply the newly committed prefix to their state machines in strict log order — this is what gives Raft its state-machine-safety property.
+
+Engineering details matter for throughput: entries are batched and pipelined rather than sent one RPC per command; in-flight windows are bounded (e.g. etcd's `maxMsgSize`/pending-message caps) so a slow follower cannot cause unbounded memory growth on the leader; and implementations typically fsync the WAL before replying to `AppendEntries`, since Raft's persistence guarantees are otherwise vacuous.
+
+## 3. Why logs diverge
+
+Divergence arises from three main sources: (a) a leader crashes after replicating some but not all of a command's copies; (b) a follower is restarted or partitioned and misses entries; (c) most subtly, a follower was elected leader with a stale vote or a stale log window and appended its own entries before being deposed. In the last case the old leader returns with entries the follower has never seen, and the follower has entries the leader's log does not contain. Raft's model is explicit about the asymmetry: **a follower's log may be inconsistent with the leader's only in the most recently transmitted entries; it may never discard or overwrite an entry unless the leader explicitly forces it to, and only where it conflicts.** Leaders never delete entries; only followers compact.
+
+## 4. Conflict resolution
+
+When a follower rejects an `AppendEntries` (consistency check fails), the leader decrements `nextIndex` by one and retries. That naive loop is the well-known scalability problem in Figure 5 of the Raft paper: a follower that is 100,000 entries behind costs 100,000 round trips. Practical implementations add three accelerators:
+
+- **Missing-entry hints.** On rejection because an entry is missing, the follower returns its own highest log index/term; the leader can jump `nextIndex` directly to `followerLastIndex + 1`, collapsing the probe sequence.
+- **Conflict-index hints.** On rejection because of a term conflict at a known index, the follower returns `conflictIndex`, letting the leader skip directly to the point of divergence.
+- **Rate-limited probing.** Some implementations cap `nextIndex` to `matchIndex + 1` to bound outstanding

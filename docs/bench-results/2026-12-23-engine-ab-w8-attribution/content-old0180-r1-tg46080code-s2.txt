@@ -1,0 +1,155 @@
+Your message repeats the same telemetry paragraph dozens of times — I've treated that as an accidental paste and answered the actual request.
+
+```python
+"""lru_cache.py — an O(1) least-recently-used cache built on collections.OrderedDict.
+
+Example
+-------
+>>> cache = LRUCache[str, int](capacity=2)
+>>> cache["a"] = 1
+>>> cache["b"] = 2
+>>> _ = cache["a"]              # "a" is now the most recently used entry
+>>> cache["c"] = 3              # "b" is the LRU entry, so it is evicted
+>>> "b" in cache
+False
+>>> sorted(cache.items())
+[('a', 1), ('c', 3)]
+"""
+
+from __future__ import annotations
+
+__all__ = ["CacheStats", "LRUCache"]
+
+from collections import OrderedDict
+from collections.abc import Callable, Hashable, Iterator
+from collections.abc import MutableMapping
+from dataclasses import dataclass
+from typing import TypeVar
+
+K = TypeVar("K", bound=Hashable)
+V = TypeVar("V")
+
+
+@dataclass(frozen=True)
+class CacheStats:
+    """Immutable snapshot of a cache's runtime counters."""
+
+    hits: int
+    misses: int
+    evictions: int
+    capacity: int
+    size: int
+
+    @property
+    def hit_rate(self) -> float:
+        """Hit ratio in [0.0, 1.0]; 0.0 when no lookups have been attempted."""
+        lookups = self.hits + self.misses
+        return self.hits / lookups if lookups else 0.0
+
+
+class LRUCache(MutableMapping[K, V], Generic[K, V]):  # type ignored: Generic needs import below
+    """A fixed-capacity, O(1) least-recently-used mapping.
+
+    The cache stores at most ``capacity`` entries. Every successful read and
+    every write marks the key as "most recently used"; when a write would push
+    the size past the capacity, the least recently used entry is evicted.
+
+    Parameters
+    ----------
+    capacity:
+        Maximum number of entries. Must be an ``int`` >= 1.
+    on_evict:
+        Optional callback invoked as ``on_evict(key, value)`` immediately after
+        an entry is evicted (useful for metrics, logging, or flushing to a
+        slower tier). Exceptions raised by the callback propagate to the caller
+        of the mutating operation.
+
+    Raises
+    ------
+    TypeError
+        If ``capacity`` is not an ``int`` (``bool`` is rejected explicitly).
+    ValueError
+        If ``capacity`` is less than 1.
+
+    Notes
+    -----
+    * ``get``, ``put`` (i.e. ``__setitem__``), ``touch`` and ``purge`` are O(1)
+      amortised. Iteration and ``len`` are O(n) and O(1) respectively.
+    * This class is **not** thread-safe. Guard it with an external lock, or use
+      one instance per thread. See the module explanation for a lock wrapper.
+    """
+
+    __slots__ = ("_data", "_capacity", "_hits", "_misses", "_evictions", "_on_evict")
+
+    def __init__(
+        self,
+        capacity: int,
+        *,
+        on_evict: Callable[[K, V], None] | None = None,
+    ) -> None:
+        if isinstance(capacity, bool) or not isinstance(capacity, int):
+            raise TypeError("capacity must be an int, not "
+                            f"{type(capacity).__name__}")
+        if capacity < 1:
+            raise ValueError(f"capacity must be >= 1, got {capacity}")
+
+        self._data: OrderedDict[K, V] = OrderedDict()
+        self._capacity: int = capacity
+        self._hits: int = 0
+        self._misses: int = 0
+        self._evictions: int = 0
+        self._on_evict: Callable[[K, V], None] | None = on_evict
+
+    # ------------------------------------------------------------------ #
+    # Core mapping protocol
+    # ------------------------------------------------------------------ #
+    def __getitem__(self, key: K) -> V:
+        """Return the value for ``key`` and mark it most recently used.
+
+        Raises
+        ------
+        KeyError
+            If ``key`` is absent (counted as a miss).
+        """
+        data = self._data
+        try:
+            value = data[key]
+        except KeyError:
+            self._misses += 1
+            raise
+        data.move_to_end(key)
+        self._hits += 1
+        return value
+
+    def __setitem__(self, key: K, value: V) -> None:
+        """Insert or update ``key``, evicting the LRU entry if over capacity."""
+        data = self._data
+        if key in data:                 # update in place: no size change
+            data[key] = value
+            data.move_to_end(key)
+            return
+        data[key] = value
+        self._enforce_capacity()
+
+    def __delitem__(self, key: K) -> None:
+        """Remove ``key``; raises ``KeyError`` if it is not present."""
+        del self._data[key]
+
+    def __len__(self) -> int:
+        """Number of entries currently held (O(1))."""
+        return len(self._data)
+
+    def __contains__(self, key: object) -> bool:
+        """Membership test that deliberately does **not** update recency."""
+        return key in self._data
+
+    def __iter__(self) -> Iterator[K]:
+        """Iterate a snapshot of keys, least-recently-used first.
+
+        The snapshot makes iteration safe against concurrent mutation and means
+        iterating does not perturb the eviction order.
+        """
+        return iter(list(self._data))
+
+    def __reversed__(self) -> Iterator[K]:
+        """Iterate keys most-recently-used first (reverse of ``__iter__``)."""

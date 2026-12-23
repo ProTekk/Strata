@@ -1,0 +1,122 @@
+Below is a complete, production‑ready implementation, followed by a design discussion.
+
+```python
+"""Fixed-capacity LRU (least-recently-used) cache with O(1) operations.
+
+The implementation is built on :class:`collections.OrderedDict`, which maintains a
+hash table plus a doubly linked list, allowing both O(1) key lookup and O(1)
+recency reordering / oldest-entry eviction.
+
+Example:
+    >>> cache = LRUCache[str, int](capacity=2)
+    >>> cache.put("a", 1) is None
+    True
+    >>> cache.put("b", 2) is None
+    True
+    >>> cache.get("a")
+    1
+    >>> cache.put("c", 3)          # "b" was the least recently used -> evicted
+    ('b', 2)
+    >>> cache.get("b") is None
+    True
+    >>> cache.get("a"), cache.get("c")
+    (1, 3)
+"""
+
+from __future__ import annotations
+
+import threading
+from collections import OrderedDict
+from collections.abc import Hashable, Iterator
+from types import TracebackType
+from typing import Generic, Optional, Tuple, Type, TypeVar
+
+K = TypeVar("K", bound=Hashable)
+V = TypeVar("V")
+
+__all__ = ["LRUCache", "CacheStats"]
+
+
+class CacheStats(Tuple[int, int, int, float]):
+    """Immutable snapshot of cache counters: ``(hits, misses, evictions, hit_rate)``.
+
+    Subclassing :class:`tuple` keeps the snapshot cheap, hashable and unpackable
+    while still giving it a meaningful ``repr`` for logging and metrics export.
+    """
+
+    __slots__ = ()
+
+    def __init__(self, args: Tuple[int, int, int, float]) -> None:
+        super().__init__(args)
+
+    @property
+    def hits(self) -> int:
+        """Number of successful lookups."""
+        return self[0]
+
+    @property
+    def misses(self) -> int:
+        """Number of lookups that missed (including expired/absent keys)."""
+        return self[1]
+
+    @property
+    def evictions(self) -> int:
+        """Number of entries dropped because the cache was at capacity."""
+        return self[2]
+
+    @property
+    def hit_rate(self) -> float:
+        """Ratio of hits to total lookups, in ``[0.0, 1.0]``."""
+        return self[3]
+
+
+class LRUCache(Generic[K, V]):
+    """A thread-safe, fixed-capacity LRU cache with O(1) ``get`` and ``put``.
+
+    Semantics
+    ---------
+    * **Read promotes.** :meth:`get`, :meth:`peek`-with-promotion via ``__getitem__``
+      and any successful lookup marks the key as most recently used.
+    * **Write promotes.** :meth:`put` on an existing key refreshes its value and
+      marks it as most recently used.
+    * **Bounded.** Inserting into a full cache evicts the least recently used
+      entry, so ``len(cache) <= capacity`` always holds.
+    * **Non-mutating inspection.** :meth:`__contains__`, :meth:`__iter__`,
+      :meth:`keys`, :meth:`values`, :meth:`items`, :meth:`snapshot` and
+      :meth:`peek` never change eviction order. This avoids the classic bug where
+      an incidental membership test silently reshuffles the LRU order.
+
+    Complexity: ``get``, ``put``, ``__contains__``, ``__getitem__``, ``__setitem__``,
+    ``__delitem__``, ``resize`` and ``clear`` are all O(1) amortized
+    (``__len__`` and the counter properties are O(1); iteration is O(n) and
+    intentionally allocates a consistent snapshot).
+
+    This class is safe for concurrent use from multiple OS threads. It is *not*
+    safe to share across ``asyncio`` tasks that mutate state on ``await``
+    boundaries, nor across processes.
+
+    Raises:
+        TypeError: if ``capacity`` is not an ``int``.
+        ValueError: if ``capacity`` is not strictly positive.
+    """
+
+    __slots__ = ("_capacity", "_data", "_lock", "_hits", "_misses", "_evictions")
+
+    def __init__(self, capacity: int) -> None:
+        """Create an empty cache that retains at most ``capacity`` entries.
+
+        Args:
+            capacity: Maximum number of entries to retain. Must be an integer
+                greater than zero.
+
+        Raises:
+            TypeError: If ``capacity`` is not an integer (``bool`` is rejected
+                explicitly, because ``True`` is a tempting but meaningless
+                capacity).
+            ValueError: If ``capacity`` is <= 0.
+        """
+        if isinstance(capacity, bool) or not isinstance(capacity, int):
+            raise TypeError(
+                f"capacity must be an int, got {type(capacity).__name__!r}"
+            )
+        if capacity <=

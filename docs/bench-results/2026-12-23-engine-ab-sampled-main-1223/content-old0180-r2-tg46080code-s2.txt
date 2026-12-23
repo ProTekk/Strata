@@ -1,0 +1,263 @@
+```python
+"""A thread-safe, fixed-capacity LRU (Least-Recently-Used) cache.
+
+Implements O(1) ``get`` and ``put`` operations on top of
+``collections.OrderedDict``, which maintains a hash table *plus* a doubly
+linked list of entries.  ``move_to_end()`` and ``popitem(last=False)`` are
+therefore amortized constant time, giving us true O(1) recency tracking
+without ever walking the container.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections import OrderedDict
+from typing import Generic, Hashable, Iterator, Optional, Tuple, TypeVar
+
+KT = TypeVar("KT", bound=Hashable)
+VT = TypeVar("VT")
+
+
+class CacheStats:
+    """Immutable snapshot of a cache's operational counters.
+
+    Attributes:
+        hits: Successful lookups (key was present).
+        misses: Lookups for keys that were not present.
+        insertions: Values written into the cache.
+        evictions: Entries dropped because the capacity was exceeded.
+    """
+
+    __slots__ = ("hits", "misses", "insertions", "evictions")
+
+    def __init__(
+        self,
+        hits: int = 0,
+        misses: int = 0,
+        insertions: int = 0,
+        evictions: int = 0,
+    ) -> None:
+        self.hits = hits
+        self.misses = misses
+        self.insertions = insertions
+        self.evictions = evictions
+
+    @property
+    def hit_rate(self) -> float:
+        """Hit ratio in ``[0.0, 1.0]``; ``0.0`` when no lookups occurred."""
+        total = self.hits + self.misses
+        return self.hits / total if total else 0.0
+
+    def as_dict(self) -> dict:
+        """Return the counters as a plain ``dict`` (useful for metrics export)."""
+        return {
+            "hits": self.hits,
+            "misses": self.misses,
+            "insertions": self.insertions,
+            "evictions": self.evictions,
+            "hit_rate": self.hit_rate,
+        }
+
+    def __repr__(self) -> str:  # pragma: no cover - cosmetic
+        return f"CacheStats({self.as_dict()})"
+
+
+class LRUCache(Generic[KT, VT]):
+    """A fixed-capacity, thread-safe Least-Recently-Used cache.
+
+    The cache holds at most ``maxsize`` key/value pairs.  Every successful
+    read *and* every write marks the key as most recently used; when an
+    insertion would exceed the capacity, the least recently used entry is
+    evicted.  ``get`` and ``put`` are amortized O(1).
+
+    This class is a plain in-process container.  It does not implement TTL
+    expiry, size-aware (byte) accounting, or admission policies, and it is
+    not shared across processes.
+
+    Example:
+        >>> cache: LRUCache[str, int] = LRUCache(maxsize=2)
+        >>> cache.put("a", 1)
+        >>> cache.put("b", 2)
+        >>> cache.get("a")
+        1
+        >>> cache.put("c", 3)          # evicts "b", the least recently used
+        >>> "b" in cache
+        False
+        >>> len(cache)
+        2
+    """
+
+    __slots__ = ("_data", "_maxsize", "_lock", "_stats")
+
+    def __init__(self, maxsize: int, *, track_stats: bool = True) -> None:
+        """Create an empty cache.
+
+        Args:
+            maxsize: Maximum number of entries retained.  ``0`` disables the
+                cache (every ``put`` is a no-op); it is never negative.
+            track_stats: When ``True`` (default), hit/miss/eviction counters
+                are maintained.  Disable for a small reduction in per-op
+                overhead on hot paths.
+
+        Raises:
+            TypeError: If ``maxsize`` is not an ``int``.
+            ValueError: If ``maxsize`` is negative.
+        """
+        if isinstance(maxsize, bool) or not isinstance(maxsize, int):
+            raise TypeError(
+                f"maxsize must be an int, got {type(maxsize).__name__!r}"
+            )
+        if maxsize < 0:
+            raise ValueError(f"maxsize must be non-negative, got {maxsize}")
+
+        self._maxsize: int = maxsize
+        self._data: "OrderedDict[KT, VT]" = OrderedDict()
+        self._lock = threading.RLock()
+        self._stats: Optional[CacheStats] = CacheStats() if track_stats else None
+
+    # ------------------------------------------------------------------ core
+
+    def get(self, key: KT, default: Optional[VT] = None) -> Optional[VT]:
+        """Return the value for ``key`` and mark it as most recently used.
+
+        Args:
+            key: The key to look up.
+            default: Value returned when the key is absent.
+
+        Returns:
+            The cached value, or ``default`` if the key is not present.
+        """
+        with self._lock:
+            if key not in self._data:
+                if self._stats is not None:
+                    self._stats.misses += 1
+                return default
+            value = self._data[key]
+            self._data.move_to_end(key)  # O(1): promotes to most-recently-used
+            if self._stats is not None:
+                self._stats.hits += 1
+            return value
+
+    def peek(self, key: KT, default: Optional[VT] = None) -> Optional[VT]:
+        """Return the value for ``key`` *without* affecting recency.
+
+        Useful for diagnostics and for callers that must not perturb the
+        eviction order (e.g. background reporting jobs).
+        """
+        with self._lock:
+            if key not in self._data:
+                if self._stats is not None:
+                    self._stats.misses += 1
+                return default
+            return self._data[key]
+
+    def put(self, key: KT, value: VT) -> None:
+        """Insert or update ``key`` and evict the LRU entry if over capacity.
+
+        An update to an existing key refreshes its value and recency without
+        triggering an eviction.
+
+        Args:
+            key: The key to store.  Must be hashable.
+            value: The value to associate with ``key``.
+        """
+        with self._lock:
+            if self._maxsize == 0:  # cache disabled
+                return
+            if key in self._data:
+                self._data[key] = value
+                self._data.move_to_end(key)
+            else:
+                self._data[key] = value
+                if len(self._data) > self._maxsize:
+                    self._data.popitem(last=False)  # O(1): evicts the LRU entry
+                    if self._stats is not None:
+                        self._stats.evictions += 1
+            if self._stats is not None:
+                self._stats.insertions += 1
+
+    def pop(self, key: KT, default: Optional[VT] = None) -> Optional[VT]:
+        """Remove ``key`` and return its value, or ``default`` if absent."""
+        with self._lock:
+            return self._data.pop(key, default)
+
+    def clear(self) -> None:
+        """Drop every entry.  Statistics are preserved and not reset."""
+        with self._lock:
+            self._data.clear()
+
+    def resize(self, maxsize: int) -> None:
+        """Change the capacity, evicting LRU entries if the new limit is lower.
+
+        Args:
+            maxsize: New non-negative capacity.
+
+        Raises:
+            TypeError: If ``maxsize`` is not an ``int``.
+            ValueError: If ``maxsize`` is negative.
+        """
+        if isinstance(maxsize, bool) or not isinstance(maxsize, int):
+            raise TypeError(
+                f"maxsize must be an int, got {type(maxsize).__name__!r}"
+            )
+        if maxsize < 0:
+            raise ValueError(f"maxsize must be non-negative, got {maxsize}")
+
+        with self._lock:
+            self._maxsize = maxsize
+            while len(self._data) > maxsize:
+                self._data.popitem(last=False)
+                if self._stats is not None:
+                    self._stats.evictions += 1
+
+    # ------------------------------------------------------------ properties
+
+    @property
+    def maxsize(self) -> int:
+        """The configured maximum number of entries (read-only)."""
+        return self._maxsize
+
+    @property
+    def stats(self) -> CacheStats:
+        """A point-in-time snapshot of the cache counters."""
+        with self._lock:
+            if self._stats is None:
+                return CacheStats()
+            return CacheStats(
+                hits=self._stats.hits,
+                misses=self._stats.misses,
+                insertions=self._stats.insertions,
+                evictions=self._stats.evictions,
+            )
+
+    # ------------------------------------------------- mapping-like helpers
+
+    def __getitem__(self, key: KT) -> VT:
+        with self._lock:
+            if key not in self._data:
+                if self._stats is not None:
+                    self._stats.misses += 1
+                raise KeyError(key)
+            value = self._data[key]
+            self._data.move_to_end(key)
+            if self._stats is not None:
+                self._stats.hits += 1
+            return value
+
+    def __setitem__(self, key: KT, value: VT) -> None:
+        self.put(key, value)
+
+    def __delitem__(self, key: KT) -> None:
+        with self._lock:
+            del self._data[key]
+
+    def __contains__(self, key: object) -> bool:
+        """Membership test.  Deliberately does **not** update recency."""
+        with self._lock:
+            return key in self._data
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._data)
+
+    def __iter__(self) -> Iterator[KT

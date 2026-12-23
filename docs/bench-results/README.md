@@ -4,7 +4,7 @@ Raw results and short reports from measurement runs, one folder per run, named b
 the Strata version, hardware and method of its own day, and none is a statement about a later release. Current numbers are in the
 [docs](../README.md) and the [README](../../README.md); how to measure is in [BENCHMARK_PROTOCOL.md](../BENCHMARK_PROTOCOL.md).
 
-This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 210 folders and 3 loose files, 3365 files in all.
+This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 214 folders and 3 loose files, 3474 files in all.
 
 
 ## 2026-09
@@ -235,6 +235,10 @@ This page is built by `python tools/bench_results_index.py` (`--check` fails whe
 | [2026-12-20-kvr-midground-dflash2](2026-12-20-kvr-midground-dflash2/) | kv-resident middle-ground sweep — ud-iq4xs-hui DFlash2 house arm (2026-12-20) | 54 |
 | [2026-12-20-mmproj-gpu-swap](2026-12-20-mmproj-gpu-swap/) | mmproj-gpu-swap port — GPU receipt (2026-12-20) | 1 |
 | [2026-12-23-engine-ab-main-1223](2026-12-23-engine-ab-main-1223/) | Engine A/B: archived 0.1.80 house engine vs main-1223 rebase 0.1.92 | 44 |
+| [2026-12-23-engine-ab-newstack-off](2026-12-23-engine-ab-newstack-off/) | (no Markdown page) | 14 |
+| [2026-12-23-engine-ab-sampled-main-1223](2026-12-23-engine-ab-sampled-main-1223/) | Sampled engine A/B + attribution + isolation (main-1223 rebase, house sampling) | 56 |
+| [2026-12-23-engine-ab-w8-attribution](2026-12-23-engine-ab-w8-attribution/) | (no Markdown page) | 17 |
+| [2026-12-23-engine-kl-main1223](2026-12-23-engine-kl-main1223/) | Teacher-forced KL panel: old0180 house engine vs new0192 main-1223 rebase | 22 |
 | [2026-12-23-upstream-main-1223-rebase](2026-12-23-upstream-main-1223-rebase/) | Upstream main-1223 rebase (Niko1221/Strata @ 112694e6c, v0.2.40+44, engine 0.1.92) | 5 |
 
 ## Loose files

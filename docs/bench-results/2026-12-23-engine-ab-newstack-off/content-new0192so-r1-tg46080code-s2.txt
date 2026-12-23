@@ -1,0 +1,203 @@
+Your message repeated the same telemetry paragraph many times; it didn't contain additional constraints, so I've implemented the single concrete request at the end.
+
+```python
+"""A production-quality LRU (Least Recently Used) cache.
+
+Implements a fixed-capacity cache with O(1) ``get`` and ``put`` operations
+backed by :class:`collections.OrderedDict`.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections import OrderedDict
+from typing import Generic, Iterator, TypeVar
+
+K = TypeVar("K")
+V = TypeVar("V")
+
+# Sentinel used to distinguish "key absent" from "key present with value None".
+_MISSING = object()
+
+
+class LRUCache(Generic[K, V]):
+    """A fixed-capacity, thread-safe LRU cache with O(1) ``get``/``put``.
+
+    Recency is tracked by :class:`collections.OrderedDict`, which maintains a
+    doubly-linked list beneath its hash table. Every successful :meth:`get`
+    and every :meth:`put` of an existing key promotes the entry to the most
+    recently used position. When an insertion would exceed ``maxsize``, the
+    least recently used entry is evicted.
+
+    Attributes are private; use the public API below.
+
+    Raises:
+        ValueError: If ``maxsize`` is not a positive integer.
+    """
+
+    __slots__ = ("_maxsize", "_data", "_lock", "_hits", "_misses", "_evictions")
+
+    def __init__(self, maxsize: int) -> None:
+        """Create an empty cache that holds at most ``maxsize`` entries.
+
+        Args:
+            maxsize: Maximum number of entries. Must be >= 1.
+
+        Raises:
+            ValueError: If ``maxsize`` is less than 1.
+        """
+        if not isinstance(maxsize, int) or isinstance(maxsize, bool):
+            raise TypeError("maxsize must be an int")
+        if maxsize < 1:
+            raise ValueError("maxsize must be at least 1")
+
+        self._maxsize: int = maxsize
+        self._data: "OrderedDict[K, V]" = OrderedDict()
+        self._lock = threading.RLock()
+        self._hits: int = 0
+        self._misses: int = 0
+        self._evictions: int = 0
+
+    # ------------------------------------------------------------------ API
+
+    def get(self, key: K, default: V | None = None) -> V | None:
+        """Return the value for ``key``, or ``default`` if absent.
+
+        A successful lookup marks the entry as most recently used.
+
+        Args:
+            key: The key to look up.
+            default: Value returned when the key is not cached.
+
+        Returns:
+            The cached value, or ``default`` on a miss.
+        """
+        with self._lock:
+            value = self._data.get(key, _MISSING)
+            if value is _MISSING:
+                self._misses += 1
+                return default
+            self._hits += 1
+            self._data.move_to_end(key)  # O(1) re-link
+            return value  # type: ignore[return-value]
+
+    def put(self, key: K, value: V) -> None:
+        """Insert or update ``key``, evicting the LRU entry if over capacity.
+
+        Args:
+            key: The key to store.
+            value: The value to associate with ``key``.
+        """
+        with self._lock:
+            if key in self._data:
+                self._data[key] = value
+                self._data.move_to_end(key)
+                return
+            if len(self._data) >= self._maxsize:
+                self._data.popitem(last=False)  # O(1) evict oldest
+                self._evictions += 1
+            self._data[key] = value
+
+    def delete(self, key: K) -> bool:
+        """Remove ``key`` from the cache.
+
+        Args:
+            key: The key to remove.
+
+        Returns:
+            ``True`` if the key was present and removed, else ``False``.
+        """
+        with self._lock:
+            return self._data.pop(key, _MISSING) is not _MISSING
+
+    def clear(self) -> None:
+        """Remove all entries and reset the hit/miss counters."""
+        with self._lock:
+            self._data.clear()
+            self._hits = self._misses = self._evictions = 0
+
+    @property
+    def maxsize(self) -> int:
+        """The configured capacity of the cache."""
+        return self._maxsize
+
+    def stats(self) -> dict[str, int]:
+        """Return cache telemetry: hits, misses, evictions, size, capacity."""
+        with self._lock:
+            size = len(self._data)
+        return {
+            "hits": self._hits,
+            "misses": self._misses,
+            "evictions": self._evictions,
+            "size": size,
+            "maxsize": self._maxsize,
+            "hit_rate": (self._hits / (self._hits + self._misses))
+            if (self._hits + self._misses)
+            else 0.0,
+        }
+
+    # ------------------------------------------------- container protocol
+
+    def __getitem__(self, key: K) -> V:
+        with self._lock:
+            value = self._data.get(key, _MISSING)
+            if value is _MISSING:
+                raise KeyError(key)
+            self._hits += 1
+            self._data.move_to_end(key)
+            return value  # type: ignore[return-value]
+
+    def __setitem__(self, key: K, value: V) -> None:
+        self.put(key, value)
+
+    def __delitem__(self, key: K) -> None:
+        with self._lock:
+            del self._data[key]
+
+    def __contains__(self, key: object) -> bool:
+        """Membership test. Deliberately does **not** affect recency."""
+        with self._lock:
+            return key in self._data
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._data)
+
+    def __iter__(self) -> Iterator[K]:
+        """Yield keys, most recently used first, over a consistent snapshot."""
+        with self._lock:
+            keys = list(reversed(self._data))
+        return iter(keys)
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        s = self.stats()
+        return (
+            f"<LRUCache size={s['size']}/{s['maxsize']} "
+            f"hits={s['hits']} misses={s['misses']} evictions={s['evictions']}>"
+        )
+
+
+if __name__ == "__main__":
+    cache: LRUCache[str, int] = LRUCache(maxsize=2)
+    cache.put("a", 1)
+    cache.put("b", 2)
+    _ = cache.get("a")        # "a" becomes most recently used
+    cache.put("c", 3)         # evicts "b" (the LRU entry)
+
+    print("a" in cache, "b" in cache, "c" in cache)  # True False True
+    print(cache.stats())
+```
+
+### Design choices
+
+**Why `OrderedDict` gives true O(1).** CPython's `OrderedDict` layers a doubly-linked list over the standard dict hash table. `move_to_end()` unlinks a node and re-inserts it at the head in constant time (pointer surgery, no rehashing), and `popitem(last=False)` unlinks the tail node in constant time. That yields O(1) promotion on hit and O(1) eviction on overflow, with no background scanning. A hand-rolled hash map plus intrusive linked list would be equivalent but adds ~100 lines of subtle pointer code for no measurable gain — `OrderedDict` is the idiomatic, well-tested version of that structure.
+
+**Sentinel instead of `None`.** `dict.get(key, None)` cannot distinguish a miss from a legitimately cached `None`. The module-private `_MISSING` object makes the miss path unambiguous, so `get()` can safely cache and return `None` values.
+
+**Recency semantics.** Only reads and writes of *existing* keys promote. `__contains__`, `len`, iteration, and `stats` are non-mutating "peek" operations, which prevents monitoring code from silently skewing eviction order — a common bug in home-grown caches.
+
+**Thread safety.** All mutations occur under an `RLock`. The lock is reentrant so internal calls cannot deadlock. `__iter__` snapshots the key list inside the lock, so callers never iterate a dict that is being mutated concurrently. For high-contention workloads, consider per-shard cache instances rather than a single global lock.
+
+**Operations and ergonomics.** `maxsize` is validated in the constructor (fail fast, never evict-and-insert in the same breath), `__slots__` reduces per-instance overhead, and the class is `Generic[K, V]` so mypy can enforce key/value types at call sites. Built-in `stats()` exposes hit rate and eviction counts, which is what you actually need to right-size a production cache.
+
+**Known limits.** This is entry-count-bounded, not byte-bounded, and has no TTL. For those, extend `put` to store `(value, expires_at)` and check expiry lazily in `get`, or use `sys.getsizeof`-style accounting for a memory cap.

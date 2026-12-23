@@ -1,0 +1,86 @@
+Below is a comprehensive technical treatment of Raft leader-based log replication. (Note: the preceding block of text was the same three-sentence telemetry paragraph repeated many times; I've treated it as noise and answered the actual question at the end.)
+
+## 1. Foundational state model
+
+A Raft node maintains three terms: `currentTerm` (persistent), `votedFor` (persistent), and the log itself. Each node's volatile state includes `commitIndex` (the highest log entry known to be committed and applicable to the state machine), `lastApplied` (the highest entry actually applied to the state machine), and, on leaders only, `nextIndex[s]` and `matchIndex[s]` for every peer `s`. Raft's persistent state on disk is deliberately minimal — term, vote, and log entries — because everything else can be reconstructed from the log. Every durable mutation is accompanied by an `fsync`; Raft's correctness arguments assume entries survive crashes, and many implementations batch `fsync`s at group-commit boundaries to amortize the cost.
+
+## 2. The AppendEntries replication RPC
+
+A leader sends `AppendEntries` RPCs to all peers in parallel. The message carries: `term`, `leaderId`, `prevLogIndex`, `prevLogEntries`, `leaderCommit`, and optionally new entries. There are two flavors:
+
+- **Heartbeat**: an `AppendEntries` with no log entries, sent at least as often as the election timeout (typically every 10–50 ms against a 150–300 ms election timeout). This is what suppresses spurious elections.
+- **Replication**: an `AppendEntries` carrying a contiguous run of new entries beginning at `prevLogIndex + 1`.
+
+Every RPC carries the leader's term, which lets followers detect stale leaders and lets leaders detect that they have been deposed. If a follower or candidate receives a message with `term > currentTerm`, it immediately steps down to follower and updates its term. If a message arrives with `term < currentTerm`, the recipient rejects it (for replication RPCs) or ignores it (for votes), which is how a partitioned former leader discovers it has lost authority.
+
+The critical invariant enforced by every `AppendEntries` is the **consistency check**: the RPC is accepted only if the log contains an entry at `prevLogIndex` with the same term. This single check is what makes logs contiguous and identical across agreeing nodes.
+
+## 3. The leader's replication loop
+
+When a client submits a command, the leader appends it to its own uncommitted log, then replicates. The leader tracks, per peer, a `nextIndex` — the index of the next entry to send. The naive implementation starts `nextIndex` at `lastIndex + 1` and decrements on each rejection. An entry becomes **committed** once it has been durably stored on a majority of servers *and* the leader has committed at least one entry from its own term; committed entries are then applied to the state machine in log order and the response returned to the client.
+
+The "commit only current-term entries" rule is essential. Raft's §5.4.2 demonstrates that simply counting majority acknowledgments is unsafe: an entry from an older term can be overwritten by a later leader even after a majority has stored it. By only directly committing entries from the current term, and then treating all preceding entries as transitively committed (because any leader that can elect an entry can also elect everything before it, by the Election Restriction), Raft avoids the subtle Figure 8 scenario.
+
+Leaders do not wait for a peer to be fully caught up before considering it. `matchIndex` is monotonically non-decreasing and is only advanced when the consistency check passes, so a follower cannot be tricked into reporting progress it doesn't have.
+
+## 4. Conflict resolution
+
+Raft's log replication must handle two distinct classes of divergence, both arising when a leader is elected with a log that lags or conflicts with a follower's, or when a follower has uncommitted trailing entries from a prior term.
+
+**Append consistency** — if a leader sends an entry that doesn't match the follower's log at that index, the follower's log is wrong from that point onward. **Log matching** — if the follower receives an entry that the leader's log already has, the follower is fine.
+
+Raft resolves this not by transferring arbitrary subranges or doing per-entry reconciliation, but by a single elegant trick: **delete-and-re-append**. When a follower rejects an `AppendEntries` because the consistency check failed, the leader decrements `nextIndex` and retries with an earlier `prevLogIndex`. Eventually the leader finds a `prevLogIndex` where the follower's log *does* agree. The leader then overwrites the follower's entire conflicting suffix (the "dirty tail") with its own entries, and the two logs converge for that region.
+
+This is safe because of the **Log Matching Property**: if the leader's log matches a follower's at some index, then all preceding entries are identical. Raft's implementation makes the truncation explicit — the follower deletes the conflicting entry and everything after it before appending. The paper notes that in a correct implementation the follower can, in principle, simply overwrite in place, because everything after the first divergence will eventually be overwritten anyway; deleting is an optimization that bounds memory and avoids leaving "garbage" tail entries that would otherwise pollute snapshotting.
+
+The leader's search is O(n) in the worst case, one RPC per decrement, which is unacceptable for long logs after a long leader absence. Production implementations mitigate this with several optimizations:
+
+- **Batched rejection hints**: the follower returns the index at which the conflict begins (or a "conflict term"), letting the leader jump `nextIndex` directly rather than decrementing.
+- **Term-based search**: rather than walking backward entry by entry, the leader can binary-search over the follower's term boundaries, since conflicts are localized to a single term's tail.
+- **Pipelining**: the leader issues many `AppendEntries` without waiting for each response, using a "commit barrier" so that `commitIndex` is never advanced past entries whose predecessors haven't been acknowledged.
+
+It's worth emphasizing that Raft never needs to reconcile *divergent committed* entries. If two entries at the same index in different logs are both committed, they are identical — this follows from the Combination of Safety and Log Matching properties, and it is precisely why conflict resolution is always a *truncation*, never a *merge*.
+
+## 5. Why this matters for leader behavior
+
+The Election Restriction — a candidate may only vote for a candidate whose log is at least as up to date as its own, comparing last entry term and then last entry index — guarantees that any elected leader holds all committed entries. This is what makes the leader authoritative and makes conflict resolution one-directional. Without it, a lagging candidate could be elected and force the leader to roll back committed entries, which would break the state machine's determinism.
+
+Relatedly, a **stale leader** (one partitioned from a majority, unaware it lost leadership) can still serve reads incorrectly if it consults its own memory. Mitigations include: (a) requiring a heartbeat round-trip before serving a read, (b) **ReadIndex** — the leader records its `commitIndex` at read time, waits until it believes that index is committed by a quorum, then serves the read, and (c) **lease reads** — the leader serves reads without round-trips while its election timeout has not elapsed, accepting risk from clock skew. These are all optimizations layered atop the core replication protocol, not part of Raft's safety core.
+
+## 6. Log compaction and snapshots
+
+An unbounded log is untenable: disk fills, restart replay becomes slow, and crash recovery time grows linearly. Raft solves this with **snapshots**, which replace the log prefix with a compacted state image.
+
+A snapshot captures, at minimum:
+1. The complete cluster configuration in effect at the snapshot point (needed for membership-change safety).
+1. The full state of the applied state machine (or a pointer to it — see below).
+2. Metadata: `lastIncludedIndex` and `lastIncludedTerm`, which become the new logical log indices 1 and 1.
+
+After snapshotting, entries `1..lastIncludedIndex` are discarded. All remaining entries are renumbered so that the snapshot boundary becomes the new "index 1" conceptually. This means log indices are no longer absolute; implementations typically represent positions as `(index, term, offset_within_snapshot)` triples to avoid ambiguity.
+
+**When to snapshot**: implementations typically trigger on log growth thresholds (e.g., every 64 KB or N entries), on a time interval, or when disk usage exceeds a soft limit with a hard limit forcing synchronous compaction. Snapshotting should be done out-of-band — the state machine should expose an async snapshot interface (RocksDB `CreateCheckpoint`, ZFS snapshot, fork+CoW, etc.) so the Raft thread isn't blocked. Copy-on-write filesystems or storage-engine-native checkpoints make snapshots nearly free; naive full-memory dumps can stall the group for seconds.
+
+**InstallSnapshot RPC**: when a follower is so far behind that the entries it needs have already been compacted away, the leader cannot replicate them normally. Instead it sends `InstallSnapshot`, containing `term`, `leaderId`, `lastIncludedIndex`, `lastIncludedTerm`, the snapshot's bytes (often chunked, e.g., 4 MB pieces to bound message size and allow resumability), and the snapshot's raw configuration.
+
+The follower's handling requires care to avoid clobbering good state:
+- If the snapshot's `lastIncludedIndex` is **less than** the follower's `lastIncludedIndex`, the snapshot is stale and is discarded.
+- If it is **equal**, the follower discards its own snapshot's log entries but retains its state machine state (already at least as advanced).
+- If it is **greater**, the follower enters a "snapshot reconstruction" mode: it discards its entire existing log and state machine state, loads the snapshot, installs the new configuration, and sets its `commitIndex` and `lastApplied` to `lastIncludedIndex`.
+
+A critical race exists here: an in-flight `AppendEntries` may be processed *while* a snapshot is being installed. Correct implementations either (a) block replication RPCs during snapshot reconstruction and let the leader retry, or (b) allow the RPC and reject it with a "snapshot required" error that carries the follower's new boundary. Failing to handle this produces the classic bug where a follower accepts entries that should have been rejected because its log was replaced underneath the RPC.
+
+Another subtlety: a node that receives an `InstallSnapshot` should **not** reset its election timer in a way that causes it to start a campaign mid-reconstruction, nor should it grant votes for terms it hasn't fully processed. Similarly, if a node crashes mid-snapshot, it must be able to distinguish a complete snapshot from a partial one — typically by writing to a temp file and atomically renaming.
+
+## 7. Interaction with membership changes
+
+Snapshot metadata must include the cluster configuration, because safety depends on knowing *which* quorum applied which entries. Raft handles configuration changes in two phases (joint consensus, `C_old,new`) to avoid the danger of two disjoint majorities forming during the transition; simpler single-step changes are possible with careful reasoning but risk safety violations. When a newly added server is far behind, it receives a snapshot via `InstallSnapshot` rather than replication, and only after catching up does it become a full voter. Removing a server requires ensuring it can't be resurrected by a stale leader thinking it's still voting — another reason config is bound to log entries.
+
+## 8. Failure and recovery interplay
+
+Snapshotting is what makes Raft operationally survivable. A server that is down for a week returns to find that its peer's log has been compacted past its position; without snapshots, either the cluster must retain the entire log forever or the lagging node must be decommissioned and re-bootstrapped. With snapshots, the lagging node simply receives the latest snapshot and resumes normal replication. This also bounds restart time: a crashed node replays only the entries after the most recent snapshot, not the full history.
+
+Two operational implications follow. First, snapshot frequency must be tuned against the maximum tolerated node-absence window; a cluster that snapshots hourly cannot tolerate a node down for a day without a snapshot transfer. Second, snapshot transfer is expensive (full state copy, network bandwidth, disk I/O), so clusters often use **snapshot streaming to multiple lagging followers concurrently**, or shared storage / peer-transfer mechanisms where a node fetches the snapshot object directly from object storage rather than through the leader.
+
+## 9. Summary of the safety chain
+
+The complete argument rests on a chain: the Election Restriction ensures elected leaders contain all committed entries; the Commit Rule ensures leaders never commit entries by counting alone; the Log Matching Property ensures that once two logs agree at an index they agree everywhere before it; the consistency check ensures no leader can silently overwrite a committed entry; and conflict resolution via delete-and-re-append converges divergent uncommitted tails without ever merging committed history. Snapshots are orthogonal to this safety core — they are a liveness and resource-management mechanism that must be carefully integrated so that compaction never destroys information required for safety (namely the configuration and the boundary indices).

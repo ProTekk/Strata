@@ -1,0 +1,91 @@
+```python
+"""A thread-safe LRU (least-recently-used) cache with O(1) get/put operations.
+
+The implementation is built on :class:`collections.OrderedDict`, whose
+``move_to_end`` and ``popitem`` operations are O(1) because an OrderedDict is a
+hash table stitched to a doubly linked list.  That gives us the amortised
+constant-time recency bookkeeping of a hand-rolled "hash map + linked list"
+design without writing either structure by hand.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections import OrderedDict
+from collections.abc import Callable, Iterator, MutableMapping
+from typing import TypeVar
+
+__all__ = ["LRUCache"]
+
+KT = TypeVar("KT")  # key type
+VT = TypeVar("VT")  # value type
+
+
+class LRUCache(MutableMapping[KT, VT]):
+    """A bounded, thread-safe, least-recently-used mapping.
+
+    Every public operation runs in **O(1)** average time:
+
+    * lookups hit the underlying dict,
+    * "most-recently-used" bookkeeping is a single ``move_to_end`` call,
+    * eviction is a single ``popitem(last=False)`` call.
+
+    The cache holds a strong reference to every value it stores.  It is a
+    process-local, in-memory structure: it does not shard, expire entries by
+    time, or coordinate with other processes.
+
+    Args:
+        maxsize: Maximum number of entries the cache may hold.  Must be an
+            ``int`` greater than or equal to 1.  When a write would push the
+            entry count above this bound, the least-recently-used entry is
+            evicted immediately.
+        on_evict: Optional callback invoked as ``on_evict(key, value)`` each
+            time an entry is evicted (by capacity pressure or by an explicit
+            ``clear`` / ``resize``).  It is called *after* the internal lock is
+            released, so it is safe to do slow work there, but the callback is
+            not atomic with respect to the cache and must never assume it.
+
+    Raises:
+        TypeError: If ``maxsize`` is not an ``int``.
+        ValueError: If ``maxsize`` is less than 1.
+
+    Example:
+        >>> cache: LRUCache[str, int] = LRUCache(maxsize=2)
+        >>> cache["a"] = 1
+        >>> cache["b"] = 2
+        >>> cache["a"]  # "a" is now the most recently used entry
+        1
+        >>> cache["c"] = 3  # evicts "b", the least recently used entry
+        >>> "b" in cache
+        False
+    """
+
+    __slots__ = ("_maxsize", "_data", "_lock", "_hits", "_misses", "_evictions", "_on_evict")
+
+    def __init__(
+        self,
+        maxsize: int,
+        *,
+        on_evict: Callable[[KT, VT], None] | None = None,
+    ) -> None:
+        if not isinstance(maxsize, int) or isinstance(maxsize, bool):
+            raise TypeError(f"maxsize must be an int, got {type(maxsize).__name__}")
+        if maxsize < 1:
+            raise ValueError(f"maxsize must be >= 1, got {maxsize}")
+
+        self._maxsize: int = maxsize
+        self._data: "OrderedDict[KT, VT]" = OrderedDict()
+        # An RLock so that a re-entrant call from an on_evict callback running
+        # on the same thread cannot deadlock.
+        self._lock = threading.RLock()
+        self._hits: int = 0
+        self._misses: int = 0
+        self._evictions: int = 0
+        self._on_evict: Callable[[KT, VT], None] | None = on_evict
+
+    # ------------------------------------------------------------------
+    # Internal helpers (must be called with self._lock held)
+    # ------------------------------------------------------------------
+    def _evict_if_full_locked(self) -> tuple[KT, VT] | None:
+        """Drop the oldest entry if the cache is over capacity.
+

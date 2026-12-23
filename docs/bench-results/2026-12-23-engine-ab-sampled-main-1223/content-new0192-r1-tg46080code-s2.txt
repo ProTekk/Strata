@@ -1,0 +1,174 @@
+Below is a complete, self‑contained implementation. It is written for Python 3.9+, uses `collections.OrderedDict` as the backing store, is thread‑safe, and ships with statistics, capacity semantics, snapshot helpers, and a runnable demo.
+
+```python
+"""
+lrucache.py - A production-quality, thread-safe, O(1) LRU cache.
+
+The cache is backed by collections.OrderedDict, which combines a fast hash
+table with a doubly linked list that tracks key ordering.  Both the "touch on
+hit" operation (move_to_end) and the "evict oldest" operation
+(popitem(last=False)) are amortized O(1), so get/put never scale with the
+size of the cache.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections import OrderedDict
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, Iterator, Optional, TypeVar
+
+KT = TypeVar("KT")
+VT = TypeVar("VT")
+
+__all__ = ["CacheStats", "LRUCache"]
+
+
+@dataclass(frozen=True)
+class CacheStats:
+    """Immutable snapshot of a cache's lifetime counters.
+
+    Attributes:
+        hits: Successful lookups.
+        misses: Lookups for keys that were not present.
+        evictions: Entries dropped because the cache reached capacity.
+        sets: Successful ``put`` calls that stored a value.
+    """
+
+    hits: int
+    misses: int
+    evictions: int
+    sets: int
+
+    @property
+    def hit_rate(self) -> float:
+        """Fraction of lookups served from cache, in [0.0, 1.0]."""
+        lookups = self.hits + self.misses
+        return self.hits / lookups if lookups else 0.0
+
+
+class LRUCache(Generic[KT, VT]):
+    """A bounded Least-Recently-Used cache with O(1) ``get`` and ``put``.
+
+    Semantics:
+      * Every successful ``get`` (and ``__getitem__``) marks the key as
+        most-recently-used.
+      * Inserting an existing key refreshes its value *and* its recency.
+      * When a ``put`` would exceed ``capacity`` the least-recently-used
+        entry is evicted.
+      * ``capacity == 0`` disables caching entirely (a pass-through store):
+        nothing is retained, nothing is evicted.  Negative capacities raise
+        ``ValueError`` at construction time.
+      * ``__contains__`` and ``peek`` are non-mutating: they do **not**
+        update recency.  This is intentional so that membership checks in
+        loops cannot perturb the eviction policy.
+      * Keys must be hashable and hash/eq must be side-effect free.
+
+    Thread safety:
+      Every public operation takes an internal re-entrant lock, so individual
+      operations are atomic.  Combinations of operations are *not* atomic
+      unless you use :meth:`get_or_compute`.
+
+    Example:
+        >>> cache: LRUCache[str, int] = LRUCache(capacity=2)
+        >>> cache.put("a", 1); cache.put("b", 2)
+        >>> cache.get("a")
+        1
+        >>> cache.put("c", 3)      # "b" is now the least recently used
+        >>> "b" in cache
+        False
+    """
+
+    __slots__ = (
+        "_capacity",
+        "_data",
+        "_lock",
+        "_hits",
+        "_misses",
+        "_evictions",
+        "_sets",
+    )
+
+    def __init__(self, capacity: int) -> None:
+        """Create a cache that retains at most ``capacity`` entries.
+
+        Args:
+            capacity: Maximum number of entries to retain.  ``0`` disables
+                caching; a positive value bounds memory usage.
+
+        Raises:
+            TypeError: If ``capacity`` is not an integer.
+            ValueError: If ``capacity`` is negative.
+        """
+        if isinstance(capacity, bool) or not isinstance(capacity, int):
+            raise TypeError("capacity must be an int")
+        if capacity < 0:
+            raise ValueError("capacity must be non-negative")
+
+        self._capacity: int = capacity
+        # Oldest entry is at the front, newest at the back.
+        self._data: "OrderedDict[KT, VT]" = OrderedDict()
+        # RLock (not Lock) so a factory passed to get_or_compute may safely
+        # call back into the cache from the same thread.
+        self._lock = threading.RLock()
+        self._hits = 0
+        self._misses = 0
+        self._evictions = 0
+        self._sets = 0
+
+    # ------------------------------------------------------------------
+    # Introspection
+    # ------------------------------------------------------------------
+    @property
+    def capacity(self) -> int:
+        """The configured maximum number of retained entries."""
+        return self._capacity
+
+    def __len__(self) -> int:
+        """Return the number of currently cached entries."""
+        with self._lock:
+            return len(self._data)
+
+    @property
+    def stats(self) -> CacheStats:
+        """A consistent snapshot of the cache's hit/miss/eviction counters."""
+        with self._lock:
+            return CacheStats(
+                hits=self._hits,
+                misses=self._misses,
+                evictions=self._evictions,
+                sets=self._sets,
+            )
+
+    def reset_stats(self) -> None:
+        """Zero all counters.  Cached entries are untouched."""
+        with self._lock:
+            self._hits = self._misses = self._evictions = self._sets = 0
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        with self._lock:
+            return (
+                f"<LRUCache capacity={self._capacity} "
+                f"size={len(self._data)} hits={self._hits} misses={self._misses}>"
+            )
+
+    # ------------------------------------------------------------------
+    # Core API - O(1)
+    # ------------------------------------------------------------------
+    def get(self, key: KT, default: Optional[VT] = None) -> Optional[VT]:
+        """Return the value for ``key`` or ``default`` if absent.
+
+        A successful lookup promotes ``key`` to most-recently-used.
+        """
+        with self._lock:
+            try:
+                value = self._data[key]
+            except KeyError:
+                self._misses += 1
+                return default
+            self._hits += 1
+            self._data.move_to_end(key)  # O(1): linked-list relink only
+            return value
+
+    def put(self, key: KT, value: VT) -> None:
+        """Insert or update ``key`` and evict the LRU
