@@ -4,7 +4,7 @@ Raw results and short reports from measurement runs, one folder per run, named b
 the Strata version, hardware and method of its own day, and none is a statement about a later release. Current numbers are in the
 [docs](../README.md) and the [README](../../README.md); how to measure is in [BENCHMARK_PROTOCOL.md](../BENCHMARK_PROTOCOL.md).
 
-This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 208 folders and 3 loose files, 3149 files in all.
+This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 209 folders and 3 loose files, 3158 files in all.
 
 
 ## 2026-09
@@ -234,6 +234,7 @@ This page is built by `python tools/bench_results_index.py` (`--check` fails whe
 | [2026-12-20-kvr-deep-dflash2](2026-12-20-kvr-deep-dflash2/) | Deep kv-resident probe — ud-iq4xs-hui DFlash2 arm (2026-12-20) | 14 |
 | [2026-12-20-kvr-midground-dflash2](2026-12-20-kvr-midground-dflash2/) | kv-resident middle-ground sweep — ud-iq4xs-hui DFlash2 house arm (2026-12-20) | 22 |
 | [2026-12-20-mmproj-gpu-swap](2026-12-20-mmproj-gpu-swap/) | mmproj-gpu-swap port — GPU receipt (2026-12-20) | 1 |
+| [2026-12-23-upstream-main-1223-rebase](2026-12-23-upstream-main-1223-rebase/) | Upstream main-1223 rebase (Niko1221/Strata @ 112694e6c, v0.2.40+44, engine 0.1.92) | 9 |
 
 ## Loose files
 

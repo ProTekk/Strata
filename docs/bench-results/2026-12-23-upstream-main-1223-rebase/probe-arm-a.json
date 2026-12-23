@@ -1,0 +1,20 @@
+{
+ "text1": {
+  "ct": 144,
+  "tg": 207.2,
+  "ok": true
+ },
+ "vision": {
+  "ct": 49,
+  "tg": 26.6,
+  "ok": true
+ },
+ "text2": {
+  "ct": 178,
+  "tg": 257.1,
+  "ok": true
+ },
+ "forget": {
+  "error": "HTTP Error 415: Unsupported Media Type"
+ }
+}

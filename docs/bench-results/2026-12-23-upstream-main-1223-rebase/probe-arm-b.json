@@ -1,0 +1,22 @@
+{
+ "text1": {
+  "ct": 238,
+  "tg": 261.3,
+  "ok": true
+ },
+ "vision": {
+  "ct": 57,
+  "tg": 35.3,
+  "ok": true
+ },
+ "text2": {
+  "ct": 240,
+  "tg": 259.3,
+  "ok": true
+ },
+ "forget": {
+  "status": "forgot",
+  "parked": 0,
+  "files": 0
+ }
+}
