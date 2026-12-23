@@ -4,7 +4,7 @@ Raw results and short reports from measurement runs, one folder per run, named b
 the Strata version, hardware and method of its own day, and none is a statement about a later release. Current numbers are in the
 [docs](../README.md) and the [README](../../README.md); how to measure is in [BENCHMARK_PROTOCOL.md](../BENCHMARK_PROTOCOL.md).
 
-This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 215 folders and 3 loose files, 3597 files in all.
+This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 215 folders and 3 loose files, 3598 files in all.
 
 
 ## 2026-09
@@ -239,7 +239,7 @@ This page is built by `python tools/bench_results_index.py` (`--check` fails whe
 | [2026-12-23-engine-ab-sampled-main-1223](2026-12-23-engine-ab-sampled-main-1223/) | Sampled engine A/B + attribution + isolation (main-1223 rebase, house sampling) | 56 |
 | [2026-12-23-engine-ab-w8-attribution](2026-12-23-engine-ab-w8-attribution/) | (no Markdown page) | 17 |
 | [2026-12-23-engine-kl-main1223](2026-12-23-engine-kl-main1223/) | Teacher-forced KL panel: old0180 house engine vs new0192 main-1223 rebase | 22 |
-| [2026-12-23-switch-bisect-w32](2026-12-23-switch-bisect-w32/) | Switch bisect + w32/BwDeepSpec + fp16tc confirmation (main-1223 engine) | 123 |
+| [2026-12-23-switch-bisect-w32](2026-12-23-switch-bisect-w32/) | ADOPTED 2026-12-23 15:30 EST — house :9000 on the main-1223 rebase engine | 124 |
 | [2026-12-23-upstream-main-1223-rebase](2026-12-23-upstream-main-1223-rebase/) | Upstream main-1223 rebase (Niko1221/Strata @ 112694e6c, v0.2.40+44, engine 0.1.92) | 5 |
 
 ## Loose files
