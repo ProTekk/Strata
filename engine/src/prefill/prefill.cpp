@@ -6992,6 +6992,12 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                                                 (p0 + T + s.page_size - 1) / s.page_size, s, m.cs);
                     }
                     if (staged) pf_step("reading the prompt (batched, step sync): the K/V append at layer", l);
+                    // STRATA_TURBO_FUSE_ROT (backlog Task 8, piece 1): the prompt kernel forward-rotates q
+                    // during staging (bitwise this seam's kernel) and the launch disappears. can_fuse_rot
+                    // mirrors the batch's acceptance; the attention fallback below rotates if it refuses.
+                    // Declared OUTSIDE the terminal-prune guard: the attention seams below read it even
+                    // when the prune skips the q staging (main-1223 rebase seam fix).
+                    const bool fuse_rot = st.kv_turbo && strata::kernels::qsa_prompt_attn_can_fuse_rot();
                     if (!(prune_all && l==39)) {
                     if (qsa_fuse_nr()) {
                         rms_rope_rows(m.Qf, kNHead * 2 * kHeadDim, 2 * kHeadDim, m.q, kQW, (const float*) wqn->data, T, kNHead, kHeadDim, EPS, p0, strata::kernels::rope_scaling(), m.cs);
@@ -7001,10 +7007,6 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         rope(m.q, T, kNHead, kHeadDim, kQW, p0, strata::kernels::rope_scaling(), m.cs);
                     }
                     if (st.kv_rot) strata::kernels::fwht256_inplace_cuda(m.q, T * kNHead, m.cs);
-                    // STRATA_TURBO_FUSE_ROT (backlog Task 8, piece 1): the prompt kernel forward-rotates q
-                    // during staging (bitwise this seam's kernel) and the launch disappears. can_fuse_rot
-                    // mirrors the batch's acceptance; the attention fallback below rotates if it refuses.
-                    const bool fuse_rot = st.kv_turbo && strata::kernels::qsa_prompt_attn_can_fuse_rot();
                     if (st.kv_turbo && !fuse_rot) strata::kernels::turbo_rotate_forward128_cuda(m.q, m.q, T * kNHead * 2, m.cs);  // 2 groups of 128 per head
                     if (qsa_fuse_nr()) {
                         rms_rope_rows(m.q_idx, kIdxQW, kIdxK, m.q_idx, kIdxQW, (const float*) wiqn->data, T, kIdxQHeads, kIdxK, EPS, p0, strata::kernels::rope_scaling(), m.cs);
@@ -11834,8 +11836,15 @@ bool Prefill::run_suffix_batch(const std::vector<Seg>& segs, std::string& err) {
                     float* R_s = m.R + sl.off * D;
                     if (!run_hc_read(l, 0, v, R_s, sl.n, nullptr, m.mixed_h, m.mixed_bf, m.mixed_bf_lo, m.inj)) return false;
                     ss_cur.flush_gdn_deferred_layer(gdn_index, cs);
-                    float* state = ss_cur.gdn_state + (size_t) (gdn_index - ss_cur.gdn_ord0) * gdn_floats;
-                    float* conv = state + (uint64_t) g.ssm_state_size * (uint64_t) g.ssm_v_heads * (uint64_t) g.ssm_state_size;
+                    // fp16 GDN storage (main-1223 rebase seam fix): expand to the fp32 scratch for the float
+                    // kernels, compress back after the recurrence — the same pattern as the chunked path above.
+                    void* state_row = core::gdn_row(ss_cur, gdn_index, g);
+                    float* state;
+                    if (strata::kernels::gdn_state16_enabled()) {
+                        state = pf_gdn_state32_scratch(gdn_floats);
+                        strata::kernels::gdn_state_expand(state_row, state, gdn_floats, cs);
+                    } else state = (float*) state_row;
+                    float* conv = state + (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size;
                     if (!native_proj(m.gemm, wqkv, m.mixed_h, m.qkv, sl.n, v.name("attn_qkv.weight"), err)) return false;
                     if (!native_proj(m.gemm, wg, m.mixed_h, m.z, sl.n, v.name("attn_gate.weight"), err)) return false;
                     if (!bf16_proj(m.gemm, wa, m.mixed_bf, m.ab, sl.n, v.name("ssm_alpha.weight"), err, 2 * HV, m.mixed_bf_lo)) return false;
@@ -11851,6 +11860,8 @@ bool Prefill::run_suffix_batch(const std::vector<Seg>& segs, std::string& err) {
                         gdn_conv(conv, m.qkv, (const float*) wc->data, m.hbuf, sl.n, EPS, cs);
                         gdn_recurrence(state, m.hbuf, m.gate, m.beta, m.z, (const float*) wnm->data, EPS, m.y, m.y_h, sl.n, cs, ld_y);
                     }
+                    if (strata::kernels::gdn_state16_enabled())
+                        strata::kernels::gdn_state_compress(state, state_row, gdn_floats, cs);
                     if (!native_proj(m.gemm, wo, m.y_h, m.bo, sl.n, v.name("ssm_out.weight"), err, 0, ld_y)) return false;
                     gr_write(R_s, m.bo, m.inj, HC, sl.n, cs);
                 }

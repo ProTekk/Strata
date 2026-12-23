@@ -2343,7 +2343,6 @@ void gdn_commit_slots(GdnGroups groups, int64_t stride, int64_t offset, const fl
         groups, stride, offset, qkv, hidden, gate, beta, channels, keys, heads, rows, layers);
     check("gdn_commit_slots");
 }
-bool gdn_commit_layers(float* state, int64_t state_stride, int64_t conv_off, const float* qkv, int64_t qkv_stride,
 bool gdn_commit_layers(void* state, int64_t state_stride, int64_t conv_off, const float* qkv, int64_t qkv_stride,
                        const float* h, int64_t h_stride, const float* gate, const float* beta, int64_t gb_stride,
                        int conv_channels, int h_k, int h_v, int n_max, int n_layers, const int32_t* n_keep, void* stream) {
