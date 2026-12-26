@@ -1,0 +1,35 @@
+{"step": "battery_start", "t": "18:17:45", "gpu_mib": 18, "version": "v2"}
+{"step": "boot", "t": "18:18:12", "tag": "fid8k-warm", "boot_s": 27.0}
+{"step": "fid8k_warm", "t": "18:18:14", "ok": true, "prompt_n": 10100, "wall_s": 2.64}
+{"step": "fid8k_spill", "t": "18:18:20", "file": "conv-1.session", "mib": 241.4, "live_tokens": 10196}
+{"step": "boot", "t": "18:18:53", "tag": "fid8k-rest", "boot_s": 27.0}
+{"step": "fid8k_restored", "t": "18:18:54", "ok": true, "prompt_n": 10100, "wall_s": 1.14, "reused": 10095, "VALID_RESUME": true}
+{"step": "fid8k_FIDELITY", "t": "18:18:54", "positions": 96, "token_agreement_pct": 100.0, "mean_kl": 0.0, "max_kl": 0.0, "mean_logprob_delta": 0.0, "max_logprob_delta": 0.0, "first_divergence_pos": null}
+{"step": "boot", "t": "18:19:26", "tag": "fid120k-warm", "boot_s": 27.0}
+{"step": "fid120k_warm", "t": "18:19:50", "ok": true, "prompt_n": 144088, "wall_s": 24.18}
+{"step": "fid120k_spill", "t": "18:19:56", "file": "conv-1.session", "mib": 2009.4, "live_tokens": 144211}
+{"step": "boot", "t": "18:20:28", "tag": "fid120k-rest", "boot_s": 27.0}
+{"step": "fid120k_restored", "t": "18:20:31", "ok": true, "prompt_n": 144088, "wall_s": 2.84, "reused": 144083, "VALID_RESUME": true}
+{"step": "fid120k_FIDELITY", "t": "18:20:31", "positions": 123, "token_agreement_pct": 100.0, "mean_kl": 0.0, "max_kl": 0.0, "mean_logprob_delta": 0.0, "max_logprob_delta": 0.0, "first_divergence_pos": null}
+{"step": "boot", "t": "18:21:03", "tag": "needle300k-warm", "boot_s": 27.0}
+{"step": "needle300k_warm_ALPHA", "t": "18:22:09", "ok": true, "prompt_n": 359703, "wall_s": 65.8, "found": true}
+{"step": "needle300k_spill", "t": "18:22:21", "file": "conv-1.session", "mib": 4510.6, "live_tokens": 359710}
+{"step": "boot", "t": "18:22:53", "tag": "needle300k-rest", "boot_s": 27.0}
+{"step": "needle300k_rest_BRAVO", "t": "18:23:04", "ok": true, "prompt_n": 359718, "wall_s": 10.77, "found": true, "reused": 327000, "VALID_RESUME": true}
+{"step": "needle300k_rest_CHARLIE", "t": "18:23:04", "ok": true, "prompt_n": 359754, "wall_s": 0.3, "found": true, "reused": 359726}
+{"step": "boot", "t": "18:23:40", "tag": "longgen-warm", "boot_s": 30.0}
+{"step": "longgen_warm", "t": "18:23:58", "ok": true, "prompt_n": 72015, "completion_n": 1174, "finish": "stop"}
+{"step": "longgen_spill", "t": "18:24:04", "file": "conv-1.session", "mib": 1079.7, "live_tokens": 73188}
+{"step": "boot", "t": "18:24:40", "tag": "longgen-rest", "boot_s": 30.0}
+{"step": "longgen_restored", "t": "18:24:49", "ok": true, "prompt_n": 72015, "completion_n": 1174, "finish": "stop", "wall_s": 8.74, "reused": 72010, "VALID_RESUME": true, "zlib_ratio": 0.418, "repeated_lines": 0, "chars": 6129}
+{"step": "longgen_acceptance", "t": "18:24:49", "accepted": 613, "of": 1126, "pct": 54.4}
+{"step": "boot", "t": "18:25:23", "tag": "reasonstrip-warm", "boot_s": 30.0}
+{"step": "reasonstrip_warm", "t": "18:25:25", "ok": true, "prompt_n": 49, "has_reasoning": true}
+{"step": "reasonstrip_spill", "t": "18:27:55", "none": true}
+{"step": "battery_done", "t": "18:28:00", "n": 28}
+{"step": "boot", "t": "18:29:14", "tag": "rs2-warm", "boot_s": 27.0}
+{"step": "rs2_warm", "t": "18:29:17", "ok": true, "prompt_n": 4349, "has_reasoning": true}
+{"step": "rs2_spill", "t": "18:29:23", "file": "conv-1.session", "mib": 180.3, "live_tokens": 4784}
+{"step": "boot", "t": "18:29:56", "tag": "rs2-rest", "boot_s": 27.0}
+{"step": "rs2_restored", "t": "18:29:57", "ok": true, "prompt_n": 4735, "wall_s": 1.0, "reused": 0, "VALID_RESUME": false, "codename_ok": true, "deadline_ok": true, "content": "The project codename is **BLUEHERON** and the deadline is **March 14**."}
+{"step": "rs2_done", "t": "18:30:02"}
