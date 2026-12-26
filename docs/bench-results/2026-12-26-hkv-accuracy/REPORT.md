@@ -68,3 +68,23 @@ to the conversation, and asserts `reused>0`. The v1 8K result was genuine and al
 
 Receipts: `receipts.jsonl` (v2 + rs2), `engine.log`, `cfg.json`/`run.sh`,
 `tools_hkv/accuracy_battery.py` (v2) + `reasonstrip_redo.py`. Branch `feat/hkv-sessions`.
+
+## Durability issue found (separate from accuracy — robustness under RAM pressure)
+
+While restoring the house after the battery, the live 581K chat adopted **0** (its SSD snapshot
+was gone). Log root cause:
+1. A new turn extended the chat (581673→582725); the serve loop's premature
+   `spill.drop_superseded()` (generate.cpp ~19072) deleted the old SSD snapshot at the START of
+   the park attempt.
+2. The replacement park hit `skip parking (physical RAM admission; need 7034 MiB + 2560 floor,
+   7285 available)`. Even the SSD fallback (line ~19268, 512 MiB floor) needs the snapshot
+   CAPTURED INTO HOST RAM first: 7034 + 512 = 7546 > 7285 available → can't capture → skip.
+3. Old SSD snapshot already deleted, new one never written → SSD empty → restart adopts 0.
+
+**Minimal fix (proposed, not yet applied):** remove the premature serve-loop
+`spill.drop_superseded()`; `ConversationSpill::put()` already drops superseded entries AFTER a
+successful write. Then a failed park leaves the old SSD snapshot intact → restart resumes from
+it (stale by the delta, re-prefills only the new tokens) instead of losing the conversation.
+Deeper fix (larger): streaming snapshot capture so deep snapshots spill even when RAM can't hold
+the whole image. The house pins ~44 GiB experts + 20 GiB PLE, leaving ~7 GiB — a 7 GiB snapshot
+is right at the capture limit, so this edge is reachable in normal house use.
