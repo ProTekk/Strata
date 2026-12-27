@@ -818,6 +818,130 @@ bool conversation_snapshot_sources(SavedConversation& meta, std::vector<SessionK
     return true;
 }
 
+bool conversation_snapshot_delta_sources(SavedConversation& meta, std::vector<SessionKvSource>& sources,
+                                         const ConversationKvReuse& reuse, const ConversationView& view,
+                                         const SessionState& ss, const ModelGeometry& g, const QsaState* draft,
+                                         int64_t from_tokens, std::string& error) {
+    (void) reuse;   // the device pools are authoritative; reuse only bounds the unchanged prefix in the caller
+    if (!view_validate(view, ss, g, error) || !sync(error)) return false;
+    const int64_t to_tokens = (int64_t) view.ids.size();
+    if (from_tokens < 0 || from_tokens > to_tokens) return fail(error, "delta: invalid from extent");
+    const auto shapes = strata::kernels::qsa_real_shapes();
+    const int64_t page = shapes.page_size, idx_block = shapes.idx_block;
+    if (page <= 0 || idx_block <= 0) return fail(error, "delta: invalid runtime shapes");
+    const int64_t from_cells = (from_tokens / page) * page;   // page-aligned: re-writes the boundary page
+    const int64_t from_pooled = from_tokens / idx_block;       // the base's moving dead row
+    const size_t layers = owned_qsa(ss);
+    for (size_t j = 0; j < layers; ++j) {
+        const auto& st = owned(ss, j);
+        if (!st.kv_int8 || st.kv_q4 || st.kv_turbo || st.kv_hybrid || st.kv_ring_cells > 0 || st.shared_kv)
+            return fail(error, "delta: only int8 single-GPU KV is incremental (fall back to a whole snapshot)");
+    }
+    SavedConversation captured;
+    captured.geometry = geometry_key(g);
+    captured.layer_lo = ss.layer_lo; captured.layer_hi = ss.layer_hi;
+    captured.live.ids = view.ids; captured.live.imgs = view.images;
+    captured.cvec = view.cvec;
+#ifdef STRATA_WITH_LOOP
+    captured.loop_key = view.loop_key;
+#endif
+    captured.checkpoints = conversation_detail::copy_checkpoints_beating(view.checkpoints);
+    if (!conversation_checkpoint_save(captured.live, ss, g, error)) return false;
+    conversation_checkpoint_join(captured.live.gdn.data());
+    std::vector<SessionKvSource> full(layers + (draft ? 1 : 0));
+    for (size_t j = 0; j < layers; ++j)
+        if (!conversation_kv_source(full[j], owned(ss, j), g, to_tokens, true, error)) return false;
+    if (draft && !conversation_kv_source(full.back(), *draft, g, to_tokens, false, error)) return false;
+    std::vector<SessionKvSource> out(full.size());
+    for (size_t j = 0; j < full.size(); ++j) {
+        const SessionKvSource f = full[j];
+        const bool index = j < layers;
+        const int64_t fc = from_cells;
+        const int64_t fp = index ? from_pooled : 0;
+        if (fc > f.cells || fp > f.pooled_rows) return fail(error, "delta: from extent exceeds captured cells");
+        SessionKvSource s;
+        s.format = f.format; s.heads = f.heads; s.head_dim = f.head_dim; s.page_size = f.page_size; s.idx_dim = f.idx_dim;
+        s.cells = f.cells - fc;
+        s.pooled_rows = f.pooled_rows - fp;
+        std::array<size_t, 5> off{};
+        for (size_t p = 0; p < 5; ++p) {
+            const int64_t units = (p == 4) ? f.pooled_rows : f.cells;
+            const int64_t from_u = (p == 4) ? fp : fc;
+            const size_t per = units > 0 ? f.sizes[p] / (size_t) units : 0;
+            off[p] = (size_t) from_u * per;
+            s.sizes[p] = f.sizes[p] - off[p];
+        }
+        auto why = std::make_shared<std::string>();
+        s.read = [f, off, why](size_t part, size_t offset, void* dst, size_t n) {
+            if (part >= 5 || off[part] > f.sizes[part] || offset > f.sizes[part] - off[part] ||
+                n > f.sizes[part] - off[part] - offset) {
+                *why = "delta K/V read out of range";
+                return false;
+            }
+            return f.read(part, off[part] + offset, dst, n);
+        };
+        s.error = [why] { return *why; };
+        out[j] = std::move(s);
+    }
+    meta = std::move(captured);
+    sources = std::move(out);
+    return true;
+}
+
+bool conversation_delta_apply(SavedConversation& base, const SavedConversation& delta, int64_t from_tokens,
+                              int64_t to_tokens, const ModelGeometry& g, std::string& error) {
+    (void) g;
+    const auto shapes = strata::kernels::qsa_real_shapes();
+    const int64_t page = shapes.page_size, idx_block = shapes.idx_block;
+    if (page <= 0 || idx_block <= 0) return fail(error, "delta apply: invalid runtime shapes");
+    const int64_t from_cells = (from_tokens / page) * page;
+    const int64_t from_pooled = from_tokens / idx_block;
+    const int64_t to_cells = ((to_tokens + page - 1) / page) * page;
+    const int64_t to_pooled = to_tokens > 0 ? to_tokens / idx_block + 1 : 0;
+    if (base.kv.size() != delta.kv.size()) return fail(error, "delta apply: layer count mismatch");
+    if (base.geometry != delta.geometry || base.layer_lo != delta.layer_lo || base.layer_hi != delta.layer_hi)
+        return fail(error, "delta apply: geometry/layer mismatch");
+    for (size_t j = 0; j < base.kv.size(); ++j) {
+        ConversationKv& b = base.kv[j];
+        const ConversationKv& d = delta.kv[j];
+        if (b.format != d.format || b.heads != d.heads || b.head_dim != d.head_dim || b.page_size != d.page_size ||
+            b.idx_dim != d.idx_dim)
+            return fail(error, "delta apply: K/V layout mismatch");
+        if (from_cells > b.cells || from_pooled > b.pooled_rows)
+            return fail(error, "delta apply: base does not cover the from extent");
+        if (d.cells != to_cells - from_cells || d.pooled_rows != to_pooled - from_pooled)
+            return fail(error, "delta apply: delta extent mismatch");
+        std::array<ConversationBuffer*, 5> bb = {&b.k, &b.v, &b.k_scale, &b.v_scale, &b.pooled};
+        std::array<const ConversationBuffer*, 5> dd = {&d.k, &d.v, &d.k_scale, &d.v_scale, &d.pooled};
+        for (size_t p = 0; p < 5; ++p) {
+            const int64_t units = (p == 4) ? b.pooled_rows : b.cells;
+            const int64_t to_units = (p == 4) ? to_pooled : to_cells;
+            const int64_t from_u = (p == 4) ? from_pooled : from_cells;
+            const size_t per = units > 0 ? bb[p]->size() / (size_t) units : 0;
+            const size_t new_size = (size_t) to_units * per;
+            const size_t from_off = (size_t) from_u * per;
+            if (bb[p]->allocation_peak(new_size) == SIZE_MAX) return fail(error, "delta apply: buffer too large");
+            bb[p]->resize(new_size);
+            const size_t dsize = dd[p]->size();
+            if (dsize > 0) {
+                if (from_off + dsize > new_size) return fail(error, "delta apply: copy out of range");
+                const bool ok = dd[p]->visit(0, dsize, [&](const uint8_t* psrc, size_t c, size_t at) {
+                    return bb[p]->visit(from_off + at, c, [&](uint8_t* pdst, size_t cc, size_t) {
+                        std::memcpy(pdst, psrc, cc);
+                        return true;
+                    });
+                });
+                if (!ok) return fail(error, "delta apply: buffer copy failed");
+            }
+        }
+        b.cells = to_cells;
+        b.pooled_rows = to_pooled;
+    }
+    base.live = delta.live;
+    base.checkpoints = delta.checkpoints;
+    return true;
+}
+
 bool conversation_session_read_limits(SessionReadLimits& limits, const SessionState& ss, const ModelGeometry& g,
                                       const QsaState* draft, uint64_t max_tokens, uint64_t max_checkpoints,
                                       std::string& error) {

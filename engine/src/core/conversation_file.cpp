@@ -1312,6 +1312,167 @@ bool read_impl(const std::string& path, const SessionFileIdentity& id, SavedConv
     st.error = SessionError::none;
     return true;
 }
+
+// ---- incremental delta (Phase 2): a v1 payload whose K/V holds only the new cells, with a delta header
+// carrying from_tokens/to_tokens. Reuses put_payload/get_payload and the same atomic publish path. ----
+constexpr char kDeltaMagic[8] = {'S', 'T', 'R', 'D', 'E', 'L', 'T', '\x01'};
+
+void delta_header_bytes(uint8_t* h, const SessionFileIdentity& id, uint64_t payload, int64_t from, int64_t to) {
+    std::memset(h, 0, kHeader);
+    std::memcpy(h, kDeltaMagic, 8);
+    const uint32_t version = kVersion, size = kHeader;
+    std::memcpy(h + 8, &version, 4);
+    std::memcpy(h + 12, &size, 4);
+    std::memcpy(h + 16, &id.model, 8);
+    std::memcpy(h + 24, &id.config, 8);
+    std::memcpy(h + 32, &payload, 8);
+    std::memcpy(h + 40, &from, 8);
+    std::memcpy(h + 48, &to, 8);
+    const uint64_t hh = session_hash64(h, 56, 0);
+    std::memcpy(h + 56, &hh, 8);
+}
+
+bool delta_write_impl(const std::string& path, const SavedConversation& meta, const std::vector<SessionKvSource>& sources,
+                      int64_t from, int64_t to, const SessionFileIdentity& id, size_t& bytes, std::string& error,
+                      const SessionWriteOptions& opt, SessionStatus& st) {
+    st = {};
+    st.error = SessionError::invalid;
+    if (has_stage_parts(meta)) { error = "session delta: layer-split state cannot be saved"; return false; }
+    if (!meta.kv.empty()) { error = "session delta: K/V must be given as sources"; return false; }
+    if (from < 0 || to < from) { error = "session delta: invalid extent"; return false; }
+    Out sizing;
+    put_payload(sizing, meta, &sources);
+    if (sizing.overflow || sizing.n > UINT64_MAX - kHeader - kTrailer ||
+        sizing.n + kHeader + kTrailer > (uint64_t) std::numeric_limits<size_t>::max()) {
+        error = "session delta: the state is too large for this build";
+        return false;
+    }
+    const uint64_t payload = sizing.n, total = kHeader + payload + kTrailer;
+    st.error = SessionError::io;
+    if (opt.min_free_bytes) {
+        uint64_t avail = 0;
+        if (!free_space(path, avail)) { error = "session delta: cannot read the free disk space for " + path; return false; }
+        if (avail < total || avail - total < opt.min_free_bytes) {
+            st.error = SessionError::storage;
+            error = "session delta: not enough disk space";
+            return false;
+        }
+    }
+    Publisher pub;
+    if (!pub.open(path, error)) { st.error = pub.kind(); return false; }
+    RawFile raw;
+    if (!pub.create_temp(raw, error)) {
+        st.error = raw.kind();
+        error = "session delta: cannot create a temporary file beside " + path + ": " + error;
+        return false;
+    }
+    FileSink f(raw);
+    if (!f.ok()) { st.error = SessionError::memory; error = "session delta: " + f.error(); return false; }
+    if (opt.progress) f.progress.emplace(opt.progress);
+    f.phase = opt.phase;
+    f.expected = total;
+    if (f.progress) (*f.progress)(0, total);
+    const std::function<int(const char*)>* fault = opt.fault ? &opt.fault : nullptr;
+    f.write_fault = injected(fault, "write");
+    f.flush_fault = injected(fault, "file_flush");
+    uint8_t h[kHeader];
+    delta_header_bytes(h, id, payload, from, to);
+    bool ok = f.write(h, kHeader);
+    SessionHasher hash(0);
+    Out out;
+    out.f = &f;
+    out.hash = &hash;
+    if (ok) put_payload(out, meta, &sources);
+    ok = ok && out.ok && out.n == payload;
+    if (ok) {
+        const uint64_t ph = hash.digest();
+        ok = f.write(&ph, 8) && f.write(kEnd, 8);
+    }
+    ok = f.finish(opt.durable) && ok;
+    std::string why;
+    if (!ok) {
+        why = out.read_failed ? "K/V source read" + (out.read_error.empty() ? std::string() : ": " + out.read_error)
+                              : f.error();
+        st.error = out.read_failed ? SessionError::io : f.kind();
+    } else {
+        if (opt.phase) opt.phase("publish", total);
+        if (pub.publish(why, opt.durable, st, fault)) {
+            st.error = SessionError::none;
+            bytes = (size_t) total;
+            return true;
+        }
+    }
+    error = "session delta: writing " + path + " failed" + (why.empty() ? std::string() : ": " + why);
+    return false;
+}
+
+bool delta_read_impl(const std::string& path, const SessionFileIdentity& id, int64_t& from, int64_t& to,
+                     SavedConversation& meta, size_t& bytes, std::string& error, const SessionReadLimits& limits,
+                     SessionStatus& st) {
+    error.clear();
+    st = {};
+    st.error = SessionError::invalid;
+    RawFile raw;
+    uint64_t size = 0;
+    if (!raw.open_session(path, size)) {
+        st.error = raw.refused() ? SessionError::invalid : raw.kind();
+        error = "session delta: " + path + ": " + raw.error();
+        return false;
+    }
+    if (size < kHeader + kTrailer) { error = "session delta: size below the minimum"; return false; }
+    const uint64_t max_size = session_read_max_file_bytes(limits);
+    if (size > max_size || size > (uint64_t) std::numeric_limits<size_t>::max()) {
+        error = "session delta: size exceeds this engine's limit";
+        return false;
+    }
+    FileSource f(raw);
+    if (!f.ok()) { st.error = SessionError::memory; error = "session delta: " + f.error(); return false; }
+    if (limits.progress) f.progress.emplace(limits.progress);
+    f.expected = size;
+    uint8_t h[kHeader];
+    if (!f.read(h, kHeader)) { st.error = f.kind(); error = "session delta: header read error: " + f.error(); return false; }
+    uint32_t version = 0, hsize = 0;
+    uint64_t model = 0, config = 0, payload = 0, hh = 0;
+    int64_t fr = 0, t = 0;
+    std::memcpy(&version, h + 8, 4); std::memcpy(&hsize, h + 12, 4);
+    std::memcpy(&model, h + 16, 8); std::memcpy(&config, h + 24, 8); std::memcpy(&payload, h + 32, 8);
+    std::memcpy(&fr, h + 40, 8); std::memcpy(&t, h + 48, 8); std::memcpy(&hh, h + 56, 8);
+    if (std::memcmp(h, kDeltaMagic, 8) != 0) { error = "session delta: not a Strata delta file (magic)"; return false; }
+    if (hh != session_hash64(h, 56, 0)) { error = "session delta: header checksum mismatch"; return false; }
+    if (version != kVersion) { error = "session delta: unsupported version"; return false; }
+    if (hsize != kHeader) { error = "session delta: invalid header size"; return false; }
+    if (model != id.model) { error = "session delta: saved with another model"; return false; }
+    if (config != id.config) { error = "session delta: saved with another engine configuration"; return false; }
+    if (fr < 0 || t < fr) { error = "session delta: invalid extent in header"; return false; }
+    if (payload > size || size - kHeader - kTrailer != payload) {
+        error = "session delta: size does not match the header";
+        return false;
+    }
+    if (limits.admit) {
+        std::string why;
+        if (!limits.admit(session_read_peak_bytes(size), why)) {
+            st.error = SessionError::memory;
+            error = "session delta: " + why;
+            return false;
+        }
+    }
+    SavedConversation parsed;
+    In in{&f, SessionHasher(0), payload, error, limits};
+    if (!get_payload(in, parsed)) { st.error = in.kind; return false; }
+    if (in.left) { error = "session delta: payload has unparsed bytes"; return false; }
+    uint8_t tr[kTrailer];
+    if (!f.read(tr, kTrailer)) { st.error = f.kind(); error = "session delta: trailer read error: " + f.error(); return false; }
+    uint64_t ph = 0;
+    std::memcpy(&ph, tr, 8);
+    if (ph != in.hash.digest()) { error = "session delta: payload checksum mismatch"; return false; }
+    if (std::memcmp(tr + 8, kEnd, 8) != 0) { error = "session delta: bad end marker"; return false; }
+    meta = std::move(parsed);
+    from = fr;
+    to = t;
+    bytes = (size_t) size;
+    st.error = SessionError::none;
+    return true;
+}
 } // namespace
 
 bool session_file_read(const std::string& path, const SessionFileIdentity& id, SavedConversation& image,
@@ -1322,6 +1483,38 @@ bool session_file_read(const std::string& path, const SessionFileIdentity& id, S
         ok = read_impl(path, id, image, bytes, error, limits, st);
     } catch (const std::bad_alloc&) {
         error = "session file: out of memory while reading " + path;
+        st.error = SessionError::memory;
+        ok = false;
+    }
+    if (status) *status = st;
+    return ok;
+}
+
+bool session_delta_write(const std::string& path, const SavedConversation& meta, const std::vector<SessionKvSource>& sources,
+                         int64_t from_tokens, int64_t to_tokens, const SessionFileIdentity& id, size_t& bytes,
+                         std::string& error, const SessionWriteOptions& options, SessionStatus* status) {
+    SessionStatus st;
+    bool ok = false;
+    try {
+        ok = delta_write_impl(path, meta, sources, from_tokens, to_tokens, id, bytes, error, options, st);
+    } catch (const std::bad_alloc&) {
+        error = "session delta: out of memory while writing " + path;
+        st.error = SessionError::memory;
+        ok = false;
+    }
+    if (status) *status = st;
+    return ok;
+}
+
+bool session_delta_read(const std::string& path, const SessionFileIdentity& id, int64_t& from_tokens, int64_t& to_tokens,
+                        SavedConversation& meta, size_t& bytes, std::string& error, const SessionReadLimits& limits,
+                        SessionStatus* status) {
+    SessionStatus st;
+    bool ok = false;
+    try {
+        ok = delta_read_impl(path, id, from_tokens, to_tokens, meta, bytes, error, limits, st);
+    } catch (const std::bad_alloc&) {
+        error = "session delta: out of memory while reading " + path;
         st.error = SessionError::memory;
         ok = false;
     }

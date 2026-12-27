@@ -148,6 +148,79 @@ bool rejects(const fs::path& p, const SessionFileIdentity& id, const char* expec
     }
     return !ok && !error.empty();
 }
+
+// incremental delta (Phase 2): a v1 payload of new cells with a from/to header. Host-only IO round trip.
+void test_delta_roundtrip(const fs::path& dir, const SessionFileIdentity& id) {
+    const fs::path p = dir / "conv.delta";
+    SavedConversation meta = sample();
+    meta.kv.clear();   // the sources carry the K/V
+    std::vector<std::array<ConversationBuffer, 5>> bufs(3);
+    std::vector<SessionKvSource> sources(3);
+    for (int layer = 0; layer < 3; ++layer) {
+        bufs[layer][0] = pattern(4096, uint8_t(layer));
+        bufs[layer][1] = pattern(4096 + layer, uint8_t(layer + 10));
+        bufs[layer][2] = pattern(512, uint8_t(layer + 20));
+        bufs[layer][3] = pattern(512, uint8_t(layer + 30));
+        bufs[layer][4] = pattern(layer == 2 ? 0 : 3 * 128 * 4, uint8_t(layer + 40));
+        SessionKvSource& s = sources[layer];
+        s.format = 2 + layer; s.cells = 128; s.heads = 2; s.head_dim = 256; s.page_size = 64;
+        s.pooled_rows = layer == 2 ? 0 : 3; s.idx_dim = 128;
+        for (int part = 0; part < 5; ++part) s.sizes[part] = bufs[layer][part].size();
+        const std::array<ConversationBuffer, 5>* b = &bufs[layer];
+        s.read = [b](size_t part, size_t offset, void* dst, size_t n) {
+            if (part >= 5 || offset > (*b)[part].size() || n > (*b)[part].size() - offset) return false;
+            return (*b)[part].visit(offset, n, [&](const uint8_t* src, size_t c, size_t) {
+                std::memcpy(dst, src, c);
+                return true;
+            });
+        };
+    }
+    size_t written = 0, read = 0;
+    std::string error;
+    check(session_delta_write(p.string(), meta, sources, 1000, 1128, id, written, error), "delta write succeeds");
+    check(error.empty(), "delta write leaves no error");
+    check(no_temp(dir), "delta write leaves no temporary");
+    int64_t from = -1, to = -1;
+    SavedConversation back;
+    check(session_delta_read(p.string(), id, from, to, back, read, error), "delta read succeeds");
+    check(from == 1000 && to == 1128, "delta extent round trips");
+    check(read == written, "delta read reports the file size");
+    check(same_checkpoint(meta.live, back.live), "delta live checkpoint round trips");
+    check(back.checkpoints.size() == meta.checkpoints.size(), "delta checkpoints count");
+    check(back.kv.size() == 3, "delta K/V layer count");
+    for (int layer = 0; layer < 3; ++layer) {
+        check(back.kv[layer].cells == 128 && back.kv[layer].pooled_rows == (layer == 2 ? 0 : 3), "delta K/V header");
+        check(back.kv[layer].k == bufs[layer][0], "delta K part bytes");
+        check(back.kv[layer].v == bufs[layer][1], "delta V part bytes");
+        check(back.kv[layer].k_scale == bufs[layer][2], "delta k_scale bytes");
+        check(back.kv[layer].v_scale == bufs[layer][3], "delta v_scale bytes");
+        check(back.kv[layer].pooled == bufs[layer][4], "delta pooled bytes");
+    }
+    // a second write is deterministic
+    const fs::path p2 = dir / "conv2.delta";
+    check(session_delta_write(p2.string(), meta, sources, 1000, 1128, id, written, error), "delta second write");
+    check(slurp(p2) == slurp(p), "delta format deterministic");
+    // identity mismatch refused
+    SessionFileIdentity wrong = id;
+    wrong.model ^= 1;
+    int64_t f2 = 0, t2 = 0;
+    SavedConversation b2;
+    check(!session_delta_read(p.string(), wrong, f2, t2, b2, read, error), "delta wrong model refused");
+    SessionFileIdentity wrongc = id;
+    wrongc.config ^= 1;
+    check(!session_delta_read(p.string(), wrongc, f2, t2, b2, read, error), "delta wrong config refused");
+    // a session file is not a delta (magic) and vice versa
+    const fs::path sess = dir / "plain.session";
+    check(session_file_write(sess.string(), sample(), id, written, error), "plain write for cross-read");
+    check(!session_delta_read(sess.string(), id, f2, t2, b2, read, error), "session file rejected as delta");
+    SavedConversation b3;
+    check(!session_file_read(p.string(), id, b3, read, error), "delta rejected as session file");
+    // corrupt payload refused
+    std::vector<char> g = slurp(p);
+    g[g.size() / 2] ^= 0x5a;
+    spit(p, g);
+    check(!session_delta_read(p.string(), id, f2, t2, b2, read, error), "corrupt delta refused");
+}
 } // namespace
 
 int main() {
@@ -155,6 +228,7 @@ int main() {
         std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(dir);
     const SessionFileIdentity id{0x1111222233334444ull, 0x5555666677778888ull};
+    test_delta_roundtrip(dir, id);
     const SavedConversation original = sample();
     const fs::path good = dir / "good.bin";
 

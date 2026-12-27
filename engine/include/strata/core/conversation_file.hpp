@@ -245,6 +245,17 @@ bool session_file_read(const std::string& path, const SessionFileIdentity& id, S
                        size_t& bytes, std::string& error, const SessionReadLimits& limits = {},
                        SessionStatus* status = nullptr);
 
+// Incremental delta (Phase 2): a v1 payload whose K/V holds only the new cells [from_cells, to_cells), with a
+// delta header carrying from_tokens/to_tokens. `meta` holds the running state + checkpoints at to_tokens (meta.kv
+// empty); `sources` stream the new cells. Restore reads a base snapshot then applies deltas in order. Same atomic
+// publish + fail-closed read as session_file_write/read; identity checked per delta.
+bool session_delta_write(const std::string& path, const SavedConversation& meta, const std::vector<SessionKvSource>& sources,
+                         int64_t from_tokens, int64_t to_tokens, const SessionFileIdentity& id, size_t& bytes,
+                         std::string& error, const SessionWriteOptions& options = {}, SessionStatus* status = nullptr);
+bool session_delta_read(const std::string& path, const SessionFileIdentity& id, int64_t& from_tokens, int64_t& to_tokens,
+                        SavedConversation& meta, size_t& bytes, std::string& error, const SessionReadLimits& limits = {},
+                        SessionStatus* status = nullptr);
+
 // The folder the free-space preflight asks about for `path`, by the rules of Windows or of POSIX (exposed so both can
 // be tested anywhere).  Windows: backslashes and a trailing backslash, as GetDiskFreeSpaceExW requires for a UNC
 // folder (\\server\share\dir\) and gives a drive root (C:\); empty for a bare file name (the current folder).

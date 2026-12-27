@@ -146,8 +146,23 @@ bool conversation_snapshot_sources(SavedConversation& meta, std::vector<SessionK
                                    const ConversationView& view, const SessionState& session,
                                    const ModelGeometry& g, const QsaState& draft, std::string& error);
 bool conversation_snapshot_sources(SavedConversation& meta, std::vector<SessionKvSource>& sources,
-                                   const ConversationView& view, const SessionState& session,
-                                   const ModelGeometry& g, const QsaState* draft, std::string& error);
+                                   const ConversationView& view, const SessionState& session, const ModelGeometry& g,
+                                   const QsaState* draft, std::string& error);
+
+// Incremental delta (Phase 2, int8 single-GPU; STRATA_PARK_INCREMENTAL). Captures the full state at view's extent
+// with `reuse` (unchanged_tokens = from_tokens), then `sources` stream only the new cells [from_cells, to_cells)
+// (pooled from the boundary dead row). `meta` gets the running state + checkpoints at to_tokens (meta.kv empty).
+// `from_tokens` must equal the base snapshot's extent. Returns false (fall back to a whole snapshot) for ring /
+// shared-KV / hybrid / turbo / q4 / layer-split states. Caller synchronizes the device first.
+bool conversation_snapshot_delta_sources(SavedConversation& meta, std::vector<SessionKvSource>& sources,
+                                         const ConversationKvReuse& reuse, const ConversationView& view,
+                                         const SessionState& session, const ModelGeometry& g, const QsaState* draft,
+                                         int64_t from_tokens, std::string& error);
+// Applies a delta (new cells [from_cells, to_cells) + running state/checkpoints at to_tokens) onto a base image
+// captured at from_tokens: overwrites the K/V tail from from_cells (pooled from the dead row), replaces the running
+// state and checkpoints. The base must cover from_tokens; identity/geometry already checked by the caller.
+bool conversation_delta_apply(SavedConversation& base, const SavedConversation& delta, int64_t from_tokens,
+                              int64_t to_tokens, const ModelGeometry& g, std::string& error);
 bool conversation_snapshot_validate(const SavedConversation& image, const SessionState& session,
                                     const ModelGeometry& g, const QsaState& draft, std::string& error);
 /// #2409: true when a restore (or a copy) on CUDA device `device` from the calling thread creates no copy stream: this
