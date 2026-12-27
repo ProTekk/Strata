@@ -774,6 +774,15 @@ bool park_async_env() {   // STRATA_PARK_ASYNC (strata/core/conversation_snapsho
     static const bool on = [] { const char* v = ::strata::program::RuntimeConfig::value("STRATA_PARK_ASYNC"); return v != nullptr && v[0] == '1'; }();
     return on;
 }
+// STRATA_PARK_STREAM_DISK=1 (incremental parks Phase 1, opt-in, default off): a disk_only park streams its K/V
+// device->disk (conversation_snapshot_sources + session_file_write(meta, sources)) instead of capturing the whole
+// K/V into host RAM, and the RAM gate admits only the small streaming peak (state + deepest checkpoint + write
+// buffer). A deep snapshot then spills even when host RAM cannot hold a full capture. Single-stage only (n_st==0);
+// a layer split or any streaming failure falls back to the capture path. The on-disk format is unchanged (v1).
+bool park_stream_disk_env() {
+    static const bool on = [] { const char* v = ::strata::program::RuntimeConfig::value("STRATA_PARK_STREAM_DISK"); return v != nullptr && v[0] == '1'; }();
+    return on;
+}
 // STRATA_CKPT_POOL: unset = the engine's default (on in a single-stage serve with a conversation cache: park_pool_plan), 0 = off, any
 // other value = on.  -1 unset, 0 off, 1 on (read once)
 int ckpt_pool_env_state() {
@@ -19193,6 +19202,28 @@ int main(int argc, char** argv) {
                                      : disk_only ? 0 : (uint64_t) o.conversation_cache_min_free_mib * 1024 * 1024;
                 const size_t retained = reuse.bytes() + stage_retained;
                 const size_t additional = estimate > retained ? estimate - retained : 0;
+                // incremental parks Phase 1 (STRATA_PARK_STREAM_DISK): a disk_only park may stream its K/V device->disk
+                // with no full host capture; the RAM gate then admits only the small streaming peak (state + deepest
+                // checkpoint + write buffer), so a deep snapshot spills even when RAM cannot hold a full capture.
+                const bool stream_disk = park_stream_disk_env() && spill_direct && stages.empty();
+                uint64_t stream_peak = 0;
+                if (stream_disk) {
+                    strata::core::SessionSaveLive sl;
+                    strata::core::ConversationStateSizes z;
+                    std::string zwhy;
+                    uint64_t state = UINT64_MAX;
+                    if (strata::core::conversation_session_sizes(g, src.session, z, zwhy)) {
+                        const uint64_t q = (uint64_t) std::max<int64_t>(src.session.qsa_alloc, 0);
+                        const uint64_t per = (uint64_t) z.tail + z.dead + z.block_pos;
+                        if (q == 0 || per <= (UINT64_MAX - z.gdn - z.ple) / q) state = z.gdn + z.ple + q * per;
+                    }
+                    sl.state_bytes = state;
+                    sl.tokens = src.ids.size();
+                    sl.images = src.imgs.size();
+                    sl.kv_layers = (uint64_t) std::max<int64_t>(src.session.qsa_alloc, 0) + (src.draft0 ? 1 : 0);
+                    stream_peak = strata::core::session_save_peak_bytes(
+                            strata::core::session_deepest_checkpoint(view.checkpoints), sl);
+                }
                 // The physical-RAM gate: the incoming snapshot has to fit beside the floor.  make_room()
                 // above only balanced the cache's own budget, so a full cache leaves this one short even
                 // though every parked conversation could give its RAM back - and refusing here throws
@@ -19209,7 +19240,8 @@ int main(int argc, char** argv) {
                 auto admit = [&] {
                     mem = strata::core::sample_host_memory();
                     return strata::core::conversation_memory_admit(
-                        mem ? std::optional<uint64_t>(mem->available) : std::nullopt, additional, floor);
+                        mem ? std::optional<uint64_t>(mem->available) : std::nullopt,
+                        (stream_disk && disk_only) ? stream_peak : (uint64_t) additional, floor);
                 };
                 // STRATA_PARK_SEGPOOL_MIB: the pool's idle bytes are the first RAM to go back (before the heap and before any
                 // parked conversation), so the pool never makes this check fail where it would pass without it
@@ -19269,7 +19301,7 @@ int main(int argc, char** argv) {
                     const int64_t disk_floor_mib = std::min<int64_t>(o.conversation_cache_min_free_mib, 512);
                     mem = strata::core::sample_host_memory();
                     if (strata::core::conversation_memory_admit(mem ? std::optional<uint64_t>(mem->available) : std::nullopt,
-                                                                additional, (uint64_t) disk_floor_mib << 20)) {
+                                                                stream_disk ? stream_peak : (uint64_t) additional, (uint64_t) disk_floor_mib << 20)) {
                         disk_only = fits = true;
                         std::fprintf(stderr, "strata serve: conversation cache: physical RAM short for parking (need %zu MiB "
                                              "plus %lld MiB floor, %s; evicted %zu); writing it to the SSD tier\n",
@@ -19289,6 +19321,38 @@ int main(int argc, char** argv) {
                     std::fprintf(stderr, "strata serve: conversation cache: evicted %zu parked conversation%s to admit this snapshot (%zu MiB plus %lld MiB floor)\n",
                                  evicted, evicted == 1 ? "" : "s", additional >> 20,
                                  (long long) o.conversation_cache_min_free_mib);
+                // incremental parks Phase 1: stream a disk_only park device->disk (no full host KV capture). On any
+                // failure fall through to the capture path below (the gate admitted the small peak, so a fallback
+                // capture that cannot allocate is caught by the bad_alloc handler and skips, never corrupts).
+                if (stream_disk && disk_only && spill_id) {
+                    if (cudaDeviceSynchronize() != cudaSuccess) { err = "stream park: device sync failed"; }
+                    else {
+                        std::vector<strata::core::ConversationCheckpoint> disk_checks =
+                                strata::core::session_checkpoints_to_save(view.checkpoints);
+#ifdef STRATA_WITH_LOOP
+                        const strata::core::ConversationView sview{src.ids, src.imgs, disk_checks, src.cvec, src.loop_key};
+#else
+                        const strata::core::ConversationView sview{src.ids, src.imgs, disk_checks, src.cvec};
+#endif
+                        strata::core::SavedConversation meta;
+                        std::vector<strata::core::SessionKvSource> sources;
+                        std::string serr;
+                        if (strata::core::conversation_snapshot_sources(meta, sources, sview, src.session, g, src.draft0, serr)) {
+                            uint64_t serial = 0; std::string perr;
+                            if (spill.put_streaming(meta, sources, *spill_id, perr, &serial)) {
+                                std::fprintf(stderr, "strata serve: conversation cache: streamed %zu tokens%s to the SSD tier in %.1f ms "
+                                             "(no host capture; peak %llu MiB)\n",
+                                             src.ids.size(), src.what.c_str(),
+                                             std::chrono::duration<double, std::milli>(Clock::now() - t0).count(),
+                                             (unsigned long long) (stream_peak >> 20));
+                                return true;
+                            }
+                            err = perr;
+                        } else {
+                            err = serr;
+                        }
+                    }
+                }
                 strata::core::SavedConversation image;
                 size_t reused_bytes = 0;
                 // STRATA_CKPT_POOL: the running state and the checkpoint copies go into dropped checkpoints' vectors

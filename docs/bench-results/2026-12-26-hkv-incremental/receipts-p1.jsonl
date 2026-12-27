@@ -1,0 +1,23 @@
+{"step": "p1_start", "t": "20:11:21", "exe": "/home/jacob/strata-hkv/build-fix/strata", "exists": true}
+{"step": "boot", "t": "20:11:45", "tag": "A-warm", "boot_s": 24.0}
+{"step": "A_turn1", "t": "20:12:46", "ok": true, "prompt_n": 330402, "wall_s": 60.25}
+{"step": "A_spill", "t": "20:12:55", "file": "conv-1.session", "mib": 3860.2}
+{"step": "A_streamed_lines", "t": "20:12:55", "lines": ["streamed 55011 tokens (the live conversation, idle) to the SSD tier in 341.0 ms (no host capture; peak 206 MiB)", "streamed 330465 tokens (the live conversation, idle) to the SSD tier in 1136.7 ms (no host capture; peak 210 MiB)"]}
+{"step": "boot", "t": "20:13:24", "tag": "A-rest", "boot_s": 24.0}
+{"step": "A_adopted", "t": "20:13:24", "line": ["1", "3860"]}
+{"step": "A_resume", "t": "20:14:24", "ok": true, "wall_s": 60.25, "reused": 0, "prompt_n": 330402, "VALID": false, "same_text": true}
+{"step": "boot", "t": "20:14:53", "tag": "B-warm", "boot_s": 24.0}
+{"step": "B_ballast_start", "t": "20:14:53", "avail_mib": 11276, "ballast_mib": 5776}
+{"step": "B_ballast_ready", "t": "20:15:01", "mem_avail_mib": 5501}
+{"step": "B_turn1", "t": "20:15:10", "ok": true, "prompt_n": 54950, "wall_s": 8.82, "mem_avail_mib": 5319}
+{"step": "B_spill1", "t": "20:15:16", "file": "conv-1.session", "mib": 747.8}
+{"step": "B_turn2_big", "t": "20:19:18", "ok": true, "prompt_n": 994821, "wall_s": 242.16, "mem_avail_mib": 4889}
+{"step": "B_ballast_alive", "t": "20:19:26", "alive": true, "mem_avail_mib": 4679}
+{"step": "B_streamed_lines", "t": "20:19:26", "lines": ["streamed 55011 tokens (the live conversation, idle) to the SSD tier in 341.0 ms (no host capture; peak 206 MiB)", "streamed 330465 tokens (the live conversation, idle) to the SSD tier in 1136.7 ms (no host capture; peak 210 MiB)", "streamed 55011 tokens (the live conversation, idle) to the SSD tier in 315.4 ms (no host capture; peak 206 MiB)"]}
+{"step": "B_skip_lines", "t": "20:19:26", "lines": ["skip parking (physical RAM admission; need 11697 MiB plus 100000 MiB floor, 5040 MiB available, source meminfo; evicted 0, 0 still parked)"]}
+{"step": "B_spill2_after_big", "t": "20:19:29", "file": "conv-2.session", "mib": 11367.6}
+{"step": "B_ROOT_CAUSE_FIXED", "t": "20:19:29", "streamed_big": true}
+{"step": "B_ballast_released", "t": "20:19:29", "mem_avail_mib": 10640}
+{"step": "boot", "t": "20:19:58", "tag": "B-rest", "boot_s": 24.0}
+{"step": "B_adopted", "t": "20:19:58", "line": ["1", "11367"]}
+{"step": "p1_done", "t": "20:20:03", "n": 22}

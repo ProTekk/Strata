@@ -433,6 +433,71 @@ public:
         return true;
     }
 
+    /// Streaming variant of put(): `meta` carries everything but the K/V (meta.kv empty), `sources` stream the K/V
+    /// device->disk (no host capture). Same budget/eviction/superseded/index accounting as put(); the reserved bytes
+    /// are meta + the summed K/V part sizes. Used by the incremental-parks Phase 1 disk_only path so a deep snapshot
+    /// spills without capturing the whole K/V into host RAM. (STRATA_PARK_STREAM_DISK)
+    bool put_streaming(const SavedConversation& meta, const std::vector<SessionKvSource>& sources,
+                       const SessionFileIdentity& id, std::string& error, uint64_t* serial_out = nullptr) {
+        uint64_t kv_bytes = 0;
+        for (const auto& s : sources) for (size_t p = 0; p < 5; ++p) kv_bytes += s.sizes[p];
+        const uint64_t need = (uint64_t) meta.bytes() + kv_bytes + (uint64_t(1) << 20);
+        uint64_t serial = 0;
+        std::filesystem::path f;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (!enabled_locked()) { error = "the SSD tier is off"; return false; }
+            if (need > budget_.cap) { error = "larger than the whole SSD tier"; return false; }
+            while (!budget_.reserve(need)) {
+                size_t victim = SIZE_MAX;
+                for (size_t i = 0; i < entries_.size() && victim == SIZE_MAX; ++i)
+                    if (superseded_by(entries_[i], meta)) victim = i;
+                if (victim == SIZE_MAX) victim = lru_locked();
+                if (victim == SIZE_MAX) { error = "no room in the SSD tier"; return false; }
+                drop_locked(victim);
+            }
+            serial = next_serial_++;
+            f = ns_.file_for(serial);
+        }
+        size_t written = 0;
+        const bool ok = session_file_write(f.string(), meta, sources, id, written, error);
+        if (!ok) {
+            std::error_code ec;
+            std::filesystem::remove(f, ec);
+        }
+        Entry e;
+        if (ok) {
+#ifdef STRATA_WITH_LOOP
+            e.serial = serial; e.file = f; e.bytes = written; e.cvec = meta.cvec; e.loop_key = meta.loop_key;
+#else
+            e.serial = serial; e.file = f; e.bytes = written; e.cvec = meta.cvec;
+#endif
+            e.live = stub(meta.live);
+            for (const auto& c : meta.checkpoints) e.checkpoints.push_back(stub(c));
+        }
+        std::lock_guard<std::mutex> lk(mu_);
+        budget_.finish(need, ok ? written : 0);
+        if (ok && ns_.persistent() && !meta_write(f, e, id)) {
+            std::error_code ec;
+            std::filesystem::remove(f, ec);
+            budget_.drop(written);
+            error = "the entry's index file could not be written";
+            return false;
+        }
+        if (!ok) return false;
+        e.used = ++tick_;
+        for (size_t i = entries_.size(); i-- > 0;)
+            if (superseded_by(entries_[i], meta)) drop_locked(i);
+        entries_.push_back(std::move(e));
+        while (budget_.over() && entries_.size() > 1) {
+            const size_t victim = lru_locked();
+            if (victim == SIZE_MAX) break;
+            drop_locked(victim);
+        }
+        if (serial_out) *serial_out = serial;
+        return true;
+    }
+
     /// The entry and the prefix it gives `prompt`, by the RAM cache's rule (ConversationCache::best): its live state or a
     /// checkpoint, same pictures, same steering; ties prefer the newest.  Reach it by `serial` (find / take_serial).
     template <class Token>
