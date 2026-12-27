@@ -20,6 +20,7 @@
 
 #include "strata/core/conversation_cache.hpp"
 #include "strata/core/conversation_file.hpp"
+#include "strata/core/geometry.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -61,6 +62,12 @@
 #endif
 
 namespace strata::core {
+
+// Defined in conversation_state.cpp (declared in conversation_snapshot.hpp). Forward-declared here so the SSD tier
+// can apply a delta chain on restore without pulling in the snapshot header's CUDA dependency (the spill test is
+// CPU-only). SavedConversation comes from conversation_cache.hpp; ModelGeometry from geometry.hpp.
+bool conversation_delta_apply(SavedConversation& base, const SavedConversation& delta, int64_t from_tokens,
+                              int64_t to_tokens, const ModelGeometry& g, std::string& error);
 
 /// The SSD tier's size: min(32 GiB, 25% of `free_bytes`), and never more than what keeps `floor_bytes` free.
 inline uint64_t spill_default_budget(uint64_t free_bytes, uint64_t floor_bytes) {
@@ -311,6 +318,11 @@ public:
         bool peer = false;                               // parked by another replica: read-only here (never evicted, never deleted)
         ConversationCheckpoint live;                     // ids and images only
         std::vector<ConversationCheckpoint> checkpoints;   // ids and images only
+        // incremental parks (Phase 2): the base snapshot's token extent and the append-only delta chain on top of it.
+        // base_tokens == 0 && deltas empty: a plain whole snapshot (legacy). cur_tokens: extent after the last delta.
+        int64_t base_tokens = 0;
+        int64_t cur_tokens = 0;
+        std::vector<std::filesystem::path> deltas;
     };
 
     /// `persist`: the tier lives in the stable folder of persist->model and keeps its entries across restarts: those of the files
@@ -498,6 +510,87 @@ public:
         return true;
     }
 
+    // Incremental (Phase 2): appends a delta extending entry `i`'s base snapshot. `meta` carries the running state +
+    // checkpoints at to_tokens (meta.kv empty); `sources` the new cells [from_tokens, to_tokens). Writes
+    // conv-<serial>.delta-<k>, updates the entry + index. The caller found `i` via find_base and holds no lock.
+    bool put_delta(size_t i, const SavedConversation& meta, const std::vector<SessionKvSource>& sources,
+                   int64_t from_tokens, int64_t to_tokens, const SessionFileIdentity& id, std::string& error) {
+        std::filesystem::path dp;
+        uint64_t serial = 0;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (i >= entries_.size()) { error = "no such SSD entry"; return false; }
+            serial = entries_[i].serial;
+            dp = entries_[i].file;
+            dp.replace_extension(".delta-" + std::to_string(entries_[i].deltas.size()));
+        }
+        size_t written = 0;
+        if (!session_delta_write(dp.string(), meta, sources, from_tokens, to_tokens, id, written, error)) return false;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            const size_t j = index_locked(serial);
+            if (j == SIZE_MAX) { std::error_code ec; std::filesystem::remove(dp, ec); error = "the entry vanished"; return false; }
+            while (!budget_.reserve(written)) {
+                const size_t victim = lru_locked();
+                if (victim == SIZE_MAX || victim == j) { std::error_code ec; std::filesystem::remove(dp, ec); error = "no room in the SSD tier for the delta"; return false; }
+                drop_locked(victim);
+            }
+            budget_.finish(written, written);
+            Entry& e = entries_[j];
+            e.deltas.push_back(dp);
+            if (e.base_tokens <= 0) e.base_tokens = from_tokens;
+            e.cur_tokens = to_tokens;
+            e.bytes += written;
+            e.live = stub(meta.live);
+            e.checkpoints.clear();
+            for (const auto& c : meta.checkpoints) e.checkpoints.push_back(stub(c));
+            e.used = ++tick_;
+            if (ns_.persistent() && !meta_write(e.file, e, id)) {
+                std::error_code ec;
+                std::filesystem::remove(dp, ec);
+                e.deltas.pop_back();
+                e.cur_tokens = from_tokens;
+                e.bytes -= written;
+                budget_.drop(written);
+                error = "the entry's index file could not be written";
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // The entry whose parked conversation is the longest prefix of `ids` (same images, cvec, loop_key), or SIZE_MAX.
+    // `cur_tokens` out: the extent that entry covers (base + deltas). The caller captures a delta from there.
+    size_t find_base(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& imgs, bool cvec,
+#ifdef STRATA_WITH_LOOP
+                     uint64_t loop_key,
+#endif
+                     int64_t& cur_tokens) const {
+        std::lock_guard<std::mutex> lk(mu_);
+        size_t best = SIZE_MAX;
+        int64_t best_len = -1;
+        for (size_t i = 0; i < entries_.size(); ++i) {
+            const Entry& e = entries_[i];
+            if (e.peer || e.cvec != cvec) continue;
+#ifdef STRATA_WITH_LOOP
+            if (e.loop_key != loop_key) continue;
+#endif
+            const auto& pid = e.live.ids;
+            const int64_t len = e.cur_tokens > 0 ? e.cur_tokens : (int64_t) pid.size();
+            if (len > (int64_t) ids.size() || len <= best_len) continue;
+            if (!std::equal(pid.begin(), pid.end(), ids.begin())) continue;
+            if (e.live.imgs.size() != imgs.size()) continue;
+            bool img_ok = true;
+            for (size_t k = 0; k < imgs.size(); ++k)
+                if (e.live.imgs[k].start != imgs[k].start || e.live.imgs[k].hash != imgs[k].hash) { img_ok = false; break; }
+            if (!img_ok) continue;
+            best_len = len;
+            best = i;
+        }
+        if (best != SIZE_MAX) cur_tokens = best_len;
+        return best;
+    }
+
     /// The entry and the prefix it gives `prompt`, by the RAM cache's rule (ConversationCache::best): its live state or a
     /// checkpoint, same pictures, same steering; ties prefer the newest.  Reach it by `serial` (find / take_serial).
     template <class Token>
@@ -533,6 +626,8 @@ public:
         if (ram_short) *ram_short = false;
         std::filesystem::path f;
         bool peer = false, keep = false;
+        std::vector<std::filesystem::path> deltas;
+        int64_t base_tokens = 0;
         {
             std::lock_guard<std::mutex> lk(mu_);
             const size_t i = index_locked(serial);
@@ -540,6 +635,8 @@ public:
             f = entries_[i].file;
             peer = entries_[i].peer;
             keep = peer || ns_.persistent();
+            deltas = entries_[i].deltas;
+            base_tokens = entries_[i].base_tokens;
             entries_[i].used = ++tick_;
             if (!peer) {   // kept: a restart finds it again; the next spill that extends it replaces it
                 std::error_code ec;
@@ -556,6 +653,32 @@ public:
         bool ok = false;
         try {
             ok = session_file_read(f.string(), id, image, read, error, limits, &st);
+            // incremental: apply the delta chain on top of the base (each delta extends the previous extent)
+            if (ok && !deltas.empty()) {
+                int64_t expect_from = base_tokens;
+                for (const auto& dp : deltas) {
+                    int64_t dfrom = 0, dto = 0;
+                    SavedConversation dmeta;
+                    size_t dbytes = 0;
+                    SessionStatus dst;
+                    bool dok = false;
+                    try { dok = session_delta_read(dp.string(), id, dfrom, dto, dmeta, dbytes, error, limits, &dst); }
+                    catch (const std::bad_alloc&) { dst.error = SessionError::memory; error = "not enough RAM to read a delta"; }
+                    if (!dok) {
+                        ok = false;
+                        if (dst.error == SessionError::memory && ram_short) *ram_short = true;
+                        break;
+                    }
+                    if (dfrom != expect_from) {
+                        error = "delta chain gap: expected from " + std::to_string(expect_from) + ", got " + std::to_string(dfrom);
+                        ok = false;
+                        break;
+                    }
+                    const ModelGeometry g{};
+                    if (!conversation_delta_apply(image, dmeta, dfrom, dto, g, error)) { ok = false; break; }
+                    expect_from = dto;
+                }
+            }
         } catch (const std::bad_alloc&) {
             st.error = SessionError::memory;
             error = "not enough RAM to read it";
@@ -565,6 +688,7 @@ public:
         if (!keep) {
             std::error_code ec;
             std::filesystem::remove(f, ec);
+            for (const auto& dp : deltas) std::filesystem::remove(dp, ec);
         } else if (!ok && !short_of_ram) {
             std::lock_guard<std::mutex> lk(mu_);
             const size_t i = index_locked(serial);
@@ -761,15 +885,16 @@ private:
         for (const auto& k : c.imgs) { put_pod(b, k.start); put_pod(b, k.hash); }
     }
     static bool meta_write(const std::filesystem::path& f, const Entry& e, const SessionFileIdentity& id) {
+        const bool incr = !e.deltas.empty();
 #ifdef STRATA_WITH_LOOP
-        std::string b = e.loop_key != 0 ? "SPM2" : "SPM1";
+        std::string b = incr ? "SPM3" : (e.loop_key != 0 ? "SPM2" : "SPM1");
 #else
-        std::string b = "SPM1";
+        std::string b = incr ? "SPM3" : "SPM1";
 #endif
         put_pod(b, id.model); put_pod(b, id.config);
 #ifdef STRATA_WITH_LOOP
         put_pod(b, (uint8_t) e.cvec);
-        if (e.loop_key != 0) put_pod(b, e.loop_key);
+        if (e.loop_key != 0 || incr) put_pod(b, e.loop_key);
         put_pod(b, e.bytes);
 #else
         put_pod(b, (uint8_t) e.cvec); put_pod(b, e.bytes);
@@ -777,6 +902,11 @@ private:
         put_ckpt(b, e.live);
         put_pod(b, (uint64_t) e.checkpoints.size());
         for (const auto& c : e.checkpoints) put_ckpt(b, c);
+        if (incr) {   // SPM3: the base extent, the current extent, and the delta count (files conv-<serial>.delta-<k>)
+            put_pod(b, e.base_tokens);
+            put_pod(b, e.cur_tokens);
+            put_pod(b, (uint64_t) e.deltas.size());
+        }
         const std::filesystem::path m = meta_path(f);
         std::filesystem::path t = m;
         t += ".tmp";
@@ -838,23 +968,44 @@ private:
                 Rd r{b};
 #ifdef STRATA_WITH_LOOP
                 const bool is_v2 = b.size() >= 4 && b.compare(0, 4, "SPM2") == 0;
-                good = good && (is_v2 || (b.size() >= 4 && b.compare(0, 4, "SPM1") == 0));
+                const bool is_v3 = b.size() >= 4 && b.compare(0, 4, "SPM3") == 0;
+                good = good && (is_v2 || is_v3 || (b.size() >= 4 && b.compare(0, 4, "SPM1") == 0));
 #else
-                good = good && b.compare(0, 4, "SPM1") == 0;
+                const bool is_v2 = false;
+                const bool is_v3 = b.size() >= 4 && b.compare(0, 4, "SPM3") == 0;
+                good = good && (is_v3 || b.compare(0, 4, "SPM1") == 0);
 #endif
                 if (good) {
                     r.at = 4;
                     const uint64_t model = r.pod<uint64_t>(), config = r.pod<uint64_t>();
                     f.e.cvec = r.pod<uint8_t>() != 0;
 #ifdef STRATA_WITH_LOOP
-                    f.e.loop_key = is_v2 ? r.pod<uint64_t>() : 0;
+                    f.e.loop_key = (is_v2 || is_v3) ? r.pod<uint64_t>() : 0;
 #endif
                     f.e.bytes = r.pod<uint64_t>();
-                    good = !r.bad && model == id.model && config == id.config && fs::file_size(sess, e2) == f.e.bytes && !e2 &&
+                    const uint64_t base_size = fs::file_size(sess, e2);
+                    good = !r.bad && model == id.model && config == id.config && !e2 && base_size > 0 &&
                            get_ckpt(r, f.e.live, f.e.bytes);
                     const uint64_t nc = good ? r.pod<uint64_t>() : 0;
                     for (uint64_t i = 0; good && i < nc; ++i) { ConversationCheckpoint c; good = get_ckpt(r, c, f.e.bytes); if (good) f.e.checkpoints.push_back(std::move(c)); }
                     good = good && !r.bad;
+                    if (good && is_v3) {
+                        f.e.base_tokens = r.pod<int64_t>();
+                        f.e.cur_tokens = r.pod<int64_t>();
+                        const uint64_t nd = r.pod<uint64_t>();
+                        good = !r.bad && f.e.base_tokens > 0 && f.e.cur_tokens >= f.e.base_tokens && nd > 0 && nd <= 4096;
+                        uint64_t total = base_size;
+                        for (uint64_t k = 0; good && k < nd; ++k) {
+                            const fs::path dp = dir / ("conv-" + std::to_string(serial) + ".delta-" + std::to_string(k));
+                            const uint64_t ds = fs::file_size(dp, e2);
+                            if (e2 || ds == 0) { good = false; break; }
+                            total += ds;
+                            f.e.deltas.push_back(dp);
+                        }
+                        if (good) f.e.bytes = total;
+                    } else if (good) {
+                        good = base_size == f.e.bytes;   // legacy: the single file is the whole entry
+                    }
                 }
                 if (good) { f.e.serial = serial; f.e.file = sess; f.t = fs::last_write_time(p, e2); good = !e2; }
             }
@@ -865,7 +1016,9 @@ private:
             for (const auto& p : all) {   // whatever is not an adopted entry's file (a .session without index, a leftover temporary)
                 if (p.filename() == ".lock") continue;
                 uint64_t serial = 0;
-                const bool listed = (p.extension() == ".meta" || p.extension() == ".session") && serial_of(p, serial) &&
+                const std::string ext = p.extension().string();
+                const bool is_delta = ext.size() > 7 && ext.compare(0, 7, ".delta-") == 0;   // an incremental delta of an adopted entry
+                const bool listed = (p.extension() == ".meta" || p.extension() == ".session" || is_delta) && serial_of(p, serial) &&
                                     std::find(seen.begin(), seen.end(), serial) != seen.end();
                 if (!listed) { std::error_code e2; fs::remove_all(p, e2); }
             }
@@ -897,6 +1050,7 @@ private:
         std::error_code ec;
         std::filesystem::remove(meta_path(entries_.at(i).file), ec);
         std::filesystem::remove(entries_.at(i).file, ec);
+        for (const auto& d : entries_.at(i).deltas) std::filesystem::remove(d, ec);   // the incremental delta chain
         budget_.drop(entries_[i].bytes);
         entries_.erase(entries_.begin() + (std::ptrdiff_t) i);
     }

@@ -16,6 +16,17 @@
 using namespace strata::core;
 namespace fs = std::filesystem;
 
+namespace strata::core {
+// take_serial (inline in conversation_spill.hpp) references conversation_delta_apply, which lives in
+// conversation_state.cpp and needs CUDA. This CPU-only test never exercises a delta chain (no put_delta), so a
+// stub satisfies the link; it is never called here.
+bool conversation_delta_apply(SavedConversation&, const SavedConversation&, int64_t, int64_t, const ModelGeometry&,
+                              std::string& error) {
+    error = "conversation_delta_apply stub (the spill test has no deltas)";
+    return false;
+}
+}  // namespace strata::core
+
 namespace {
 int checks = 0, failures = 0;
 void check(bool ok, const char* what) {

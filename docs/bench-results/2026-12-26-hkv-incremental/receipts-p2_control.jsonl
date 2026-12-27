@@ -1,0 +1,18 @@
+{"step": "p2_start", "t": "20:55:00", "exe": "/home/jacob/strata-hkv/build-fix/strata", "exists": true}
+{"step": "house_stopped", "t": "20:55:19", "rc": 0}
+{"step": "boot", "t": "20:55:46", "tag": "warm", "boot_s": 27.1}
+{"step": "T1", "t": "20:56:46", "ok": true, "prompt_n": 330503, "wall_s": 59.93, "found": true}
+{"step": "T1_spill", "t": "20:56:55", "file": "conv-1.session", "mib": 3860.7}
+{"step": "T1_deltas", "t": "20:56:55", "count": 0}
+{"step": "T2", "t": "20:58:18", "ok": true, "prompt_n": 660898, "wall_s": 83.06, "found": true}
+{"step": "T2_incremented_lines", "t": "20:58:26", "lines": []}
+{"step": "T2_deltas", "t": "20:58:26", "files": []}
+{"step": "T3", "t": "20:59:50", "ok": true, "prompt_n": 923678, "wall_s": 83.3, "found": true}
+{"step": "T3_deltas", "t": "20:59:58", "files": []}
+{"step": "T3_incremented_count", "t": "20:59:58", "count": 0}
+{"step": "boot", "t": "21:00:27", "tag": "rest", "boot_s": 24.0}
+{"step": "rest_adopted", "t": "21:00:27", "line": ["1", "7593"]}
+{"step": "restore_resume", "t": "21:04:12", "ok": true, "prompt_n": 923714, "reused": 0, "wall_s": 224.77, "VALID_FULL": false, "vault_ok": true, "river_ok": true, "content": "Vault code: 7391-DELTA\nRiver code: 8820-KESTREL"}
+{"step": "restore_log", "t": "21:04:12", "lines": ["prompt 660898 tokens = 330510 reused", "prompt 923678 tokens = 660906 reused", "read 660906 tokens back from the SSD", "prompt 923714 tokens = 0 reused"]}
+{"step": "house_restored", "t": "21:04:45", "rc": 0, "tail": "ws up to 8 tokens; no MTP layer is loaded (--draft-fallback none)\nstrata serve: 1585 MiB of VRAM free with everything loaded\n\nattach:  screen -r strata   (detach Ctrl-A d)   |   stop:  ./house.sh stop"}
+{"step": "p2_done", "t": "21:04:45", "n": 17}

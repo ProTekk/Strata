@@ -783,6 +783,14 @@ bool park_stream_disk_env() {
     static const bool on = [] { const char* v = ::strata::program::RuntimeConfig::value("STRATA_PARK_STREAM_DISK"); return v != nullptr && v[0] == '1'; }();
     return on;
 }
+// STRATA_PARK_INCREMENTAL=1 (incremental parks Phase 2, opt-in, default off; implies the disk_only streaming path):
+// when a disk_only park's conversation extends an existing persistent SSD entry, append a delta (new cells only) to
+// that entry instead of rewriting a whole snapshot. int8 single-GPU only; anything else falls back to the whole
+// snapshot. Restore reads the base + applies the delta chain. See docs/bench-results/2026-12-26-hkv-incremental/.
+bool park_incremental_env() {
+    static const bool on = [] { const char* v = ::strata::program::RuntimeConfig::value("STRATA_PARK_INCREMENTAL"); return v != nullptr && v[0] == '1'; }();
+    return on;
+}
 // STRATA_CKPT_POOL: unset = the engine's default (on in a single-stage serve with a conversation cache: park_pool_plan), 0 = off, any
 // other value = on.  -1 unset, 0 off, 1 on (read once)
 int ckpt_pool_env_state() {
@@ -19334,22 +19342,57 @@ int main(int argc, char** argv) {
 #else
                         const strata::core::ConversationView sview{src.ids, src.imgs, disk_checks, src.cvec};
 #endif
-                        strata::core::SavedConversation meta;
-                        std::vector<strata::core::SessionKvSource> sources;
-                        std::string serr;
-                        if (strata::core::conversation_snapshot_sources(meta, sources, sview, src.session, g, src.draft0, serr)) {
-                            uint64_t serial = 0; std::string perr;
-                            if (spill.put_streaming(meta, sources, *spill_id, perr, &serial)) {
-                                std::fprintf(stderr, "strata serve: conversation cache: streamed %zu tokens%s to the SSD tier in %.1f ms "
-                                             "(no host capture; peak %llu MiB)\n",
-                                             src.ids.size(), src.what.c_str(),
-                                             std::chrono::duration<double, std::milli>(Clock::now() - t0).count(),
-                                             (unsigned long long) (stream_peak >> 20));
-                                return true;
+                        bool incremented = false;
+                        // incremental (Phase 2, STRATA_PARK_INCREMENTAL): if a persistent SSD entry already holds this
+                        // conversation's prefix, append a delta of the new cells instead of rewriting a whole snapshot.
+                        if (park_incremental_env()) {
+                            int64_t base_cur = 0;
+#ifdef STRATA_WITH_LOOP
+                            const size_t base_i = spill.find_base(src.ids, src.imgs, src.cvec, src.loop_key, base_cur);
+#else
+                            const size_t base_i = spill.find_base(src.ids, src.imgs, src.cvec, base_cur);
+#endif
+                            if (base_i != SIZE_MAX) {
+                                strata::core::SavedConversation dmeta;
+                                std::vector<strata::core::SessionKvSource> dsources;
+                                std::string derr;
+                                const strata::core::ConversationKvReuse empty_reuse;   // the device pools are authoritative
+                                if (strata::core::conversation_snapshot_delta_sources(dmeta, dsources, empty_reuse, sview,
+                                        src.session, g, src.draft0, base_cur, derr)) {
+                                    std::string perr;
+                                    if (spill.put_delta(base_i, dmeta, dsources, base_cur, (int64_t) src.ids.size(), *spill_id, perr)) {
+                                        std::fprintf(stderr, "strata serve: conversation cache: incremented %zu tokens%s to the SSD tier as a delta in %.1f ms "
+                                                     "(base extent %lld, new cells only)\n",
+                                                     src.ids.size() - (size_t) base_cur, src.what.c_str(),
+                                                     std::chrono::duration<double, std::milli>(Clock::now() - t0).count(),
+                                                     (long long) base_cur);
+                                        incremented = true;
+                                        return true;
+                                    }
+                                    err = perr;
+                                } else {
+                                    err = derr;   // exotic state (ring/shared/hybrid/turbo/q4/split): fall through to the whole snapshot
+                                }
                             }
-                            err = perr;
-                        } else {
-                            err = serr;
+                        }
+                        if (!incremented) {
+                            strata::core::SavedConversation meta;
+                            std::vector<strata::core::SessionKvSource> sources;
+                            std::string serr;
+                            if (strata::core::conversation_snapshot_sources(meta, sources, sview, src.session, g, src.draft0, serr)) {
+                                uint64_t serial = 0; std::string perr;
+                                if (spill.put_streaming(meta, sources, *spill_id, perr, &serial)) {
+                                    std::fprintf(stderr, "strata serve: conversation cache: streamed %zu tokens%s to the SSD tier in %.1f ms "
+                                                 "(no host capture; peak %llu MiB)\n",
+                                                 src.ids.size(), src.what.c_str(),
+                                                 std::chrono::duration<double, std::milli>(Clock::now() - t0).count(),
+                                                 (unsigned long long) (stream_peak >> 20));
+                                    return true;
+                                }
+                                err = perr;
+                            } else {
+                                err = serr;
+                            }
                         }
                     }
                 }
