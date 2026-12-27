@@ -1492,7 +1492,7 @@ bool session_file_read(const std::string& path, const SessionFileIdentity& id, S
 
 bool session_file_read_streaming(const std::string& path, const SessionFileIdentity& id,
                                  const SessionReadLimits& limits,
-                                 const std::function<bool(size_t, ConversationKv&)>& on_kv,
+                                 const std::function<bool(size_t, ConversationKv&, int64_t)>& on_kv,
                                  SavedConversation& image, size_t& bytes, std::string& error,
                                  bool headers_only, SessionStatus* status) {
     SessionStatus st;
@@ -1562,7 +1562,9 @@ bool session_file_read_streaming(const std::string& path, const SessionFileIdent
         k.format = (int) format;
         if (!in.buffer(k.k, 0) || !in.buffer(k.v, 1) || !in.buffer(k.k_scale, 2) || !in.buffer(k.v_scale, 3) ||
             !in.buffer(k.pooled, 4)) return refuse(in.kind, "");
-        if (!on_kv((size_t) j, k)) return refuse(SessionError::io, "session file: K/V layer " + std::to_string(j) + " restore failed");
+        // upto = the base snapshot's own token extent (live was parsed above, before the K/V). The caller's output
+        // image is NOT populated until this function returns, so the callback must be handed the extent, not read it.
+        if (!on_kv((size_t) j, k, (int64_t) parsed.live.ids.size())) return refuse(SessionError::io, "session file: K/V layer " + std::to_string(j) + " restore failed");
         ConversationKv header;   // keep the header, release the buffers (they are on the device now)
         header.format = k.format; header.cells = k.cells; header.heads = k.heads; header.head_dim = k.head_dim;
         header.page_size = k.page_size; header.pooled_rows = k.pooled_rows; header.idx_dim = k.idx_dim;

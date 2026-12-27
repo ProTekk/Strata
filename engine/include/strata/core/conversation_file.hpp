@@ -252,7 +252,7 @@ bool session_file_read(const std::string& path, const SessionFileIdentity& id, S
 // caller's (it must admit the state + ONE layer, not the whole file). Fail-closed on any mismatch, as session_file_read.
 bool session_file_read_streaming(const std::string& path, const SessionFileIdentity& id,
                                  const SessionReadLimits& limits,
-                                 const std::function<bool(size_t layer, ConversationKv&)>& on_kv,
+                                 const std::function<bool(size_t layer, ConversationKv&, int64_t upto)>& on_kv,
                                  SavedConversation& image, size_t& bytes, std::string& error,
                                  bool headers_only = false, SessionStatus* status = nullptr);
 

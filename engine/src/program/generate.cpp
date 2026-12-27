@@ -2885,8 +2885,7 @@ static bool stream_kv_into_device(const std::string& base_file, const std::vecto
     size_t read = 0;
     bool ok = cc::session_file_read_streaming(
         base_file, id, limits,
-        [&](size_t layer, cc::ConversationKv& kv) {
-            const int64_t upto = (int64_t) tmp.live.ids.size();   // the base's own token extent (live is parsed before its K/V)
+        [&](size_t layer, cc::ConversationKv& kv, int64_t upto) {   // upto = the base's token extent, handed in by the reader
             if ((int64_t) layer < qsa)
                 return cc::conversation_kv_restore(kv, ss.qsa_states[ss.qsa_ord0 + layer], g, upto, true, error);
             if (draft) return cc::conversation_kv_restore(kv, *draft, g, upto, false, error);

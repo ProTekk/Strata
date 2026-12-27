@@ -223,12 +223,47 @@ void test_delta_roundtrip(const fs::path& dir, const SessionFileIdentity& id) {
 }
 } // namespace
 
+// Regression for the streaming-restore upto bug. session_file_read_streaming must hand the on_kv
+// callback the base snapshot's OWN token extent (live.ids.size()). The callback used to read that
+// extent from the caller's output image, which is not populated until the read returns -- so upto
+// was always 0, conversation_kv_validate rejected every layer with "incompatible K/V geometry",
+// and every streaming restore silently fell back to a whole-image read. Stream a sample and assert
+// the callback sees the real extent on every layer.
+void test_streaming_upto(const fs::path& dir, const SessionFileIdentity& id) {
+    const SavedConversation s = sample();
+    const int64_t expect = (int64_t) s.live.ids.size();
+    check(expect == 1000, "streaming upto: the sample's live extent is 1000");
+    const fs::path p = dir / "stream.bin";
+    size_t written = 0;
+    std::string error;
+    check(session_file_write(p.string(), s, id, written, error), "streaming upto: write succeeds");
+
+    int layers = 0;
+    bool all_upto = true;
+    SavedConversation back;
+    size_t read = 0;
+    SessionReadLimits limits;
+    bool ok = session_file_read_streaming(p.string(), id, limits,
+        [&](size_t, ConversationKv&, int64_t upto) {
+            ++layers;
+            all_upto = all_upto && (upto == expect);
+            return true;
+        },
+        back, read, error, /*headers_only=*/false);
+    check(ok, "streaming upto: read succeeds");
+    check(error.empty(), "streaming upto: read leaves no error");
+    check(layers == (int) s.kv.size(), "streaming upto: one callback per K/V layer");
+    check(all_upto, "streaming upto: on_kv receives the base extent (1000), not 0");
+    check(read == written, "streaming upto: read reports the file size");
+}
+
 int main() {
     const fs::path dir = fs::temp_directory_path() / ("strata-session-test-" + std::to_string(
         std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(dir);
     const SessionFileIdentity id{0x1111222233334444ull, 0x5555666677778888ull};
     test_delta_roundtrip(dir, id);
+    test_streaming_upto(dir, id);
     const SavedConversation original = sample();
     const fs::path good = dir / "good.bin";
 
