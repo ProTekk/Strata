@@ -1,0 +1,25 @@
+{"step": "fixverify_start", "t": "18:55:51", "exe": "/home/jacob/strata-hkv/build-fix/strata", "exists": true}
+{"step": "boot", "t": "18:56:18", "tag": "A-warm", "boot_s": 27.0, "mem_avail_mib": 14022}
+{"step": "A_turn1", "t": "18:56:29", "ok": true, "prompt_n": 65789, "wall_s": 10.63}
+{"step": "A_spill1", "t": "18:56:35", "file": "conv-1.session", "mib": 996.7}
+{"step": "A_turn2", "t": "18:56:35", "ok": true, "prompt_n": 65865, "wall_s": 0.41}
+{"step": "A_spill2", "t": "18:56:35", "file": "conv-1.session", "mib": 996.7}
+{"step": "A_premature_drop_lines", "t": "18:56:35", "count": 0}
+{"step": "boot", "t": "18:57:04", "tag": "A-rest", "boot_s": 24.0, "mem_avail_mib": 11674}
+{"step": "A_adopted", "t": "18:57:04", "line": ["1", "996"]}
+{"step": "A_resume", "t": "18:57:15", "ok": true, "wall_s": 10.52, "reused": 0, "VALID": false}
+{"step": "boot", "t": "18:57:44", "tag": "B-warm", "boot_s": 24.0, "mem_avail_mib": 11696}
+{"step": "B_ballast_start", "t": "18:57:44", "avail_mib": 11696, "ballast_mib": 6196}
+{"step": "B_ballast_ready", "t": "18:57:52", "mem_avail_mib": 5613, "pid": 1923630}
+{"step": "B_turn1", "t": "18:58:01", "ok": true, "prompt_n": 54950, "wall_s": 8.83, "mem_avail_mib": 5458}
+{"step": "B_spill1", "t": "18:58:07", "file": "conv-1.session", "mib": 811.0}
+{"step": "B_turn2_big", "t": "19:02:09", "ok": true, "prompt_n": 994824, "wall_s": 242.27, "mem_avail_mib": 4175}
+{"step": "B_ballast_alive", "t": "19:02:17", "alive": true, "mem_avail_mib": 4817}
+{"step": "B_skip_lines", "t": "19:02:17", "lines": ["skip parking (physical RAM admission; need 11697 MiB plus 100000 MiB floor, 4833 MiB available, source meminfo; evicted 0, 0 still parked)"]}
+{"step": "B_spill_after_refusal", "t": "19:02:17", "files": [{"name": "conv-1.session", "mib": 811.0}]}
+{"step": "B_OLD_SNAPSHOT_SURVIVED", "t": "19:02:17", "survived": true, "expected_file": "conv-1.session"}
+{"step": "B_ballast_released", "t": "19:02:18", "mem_avail_mib": 11017}
+{"step": "boot", "t": "19:02:46", "tag": "B-rest", "boot_s": 24.0, "mem_avail_mib": 11586}
+{"step": "B_adopted", "t": "19:02:46", "line": ["1", "811"]}
+{"step": "B_resume_stale", "t": "19:02:55", "ok": true, "wall_s": 8.87, "reused": 0, "prompt_n": 54950}
+{"step": "fixverify_done", "t": "19:03:00", "n": 24}

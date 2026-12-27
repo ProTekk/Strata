@@ -19065,16 +19065,14 @@ int main(int argc, char** argv) {
                 if (dropped)
                     std::fprintf(stderr, "strata serve: conversation cache: dropped %zu superseded cop%s of this "
                                  "conversation; parked=%zu\n", dropped, dropped == 1 ? "y" : "ies", conversations.size());
-                // a longer snapshot of the same conversation makes the older ones useless, in RAM and on the SSD tier alike
-                // (never spilled, and a spilled one is deleted with its index file)
-                if (spill.enabled()) {
-#ifdef STRATA_WITH_LOOP
-                    const auto on_ssd = spill.drop_superseded(src.ids, src.imgs, src.cvec, src.loop_key, src.checks);
-#else
-                    const auto on_ssd = spill.drop_superseded(src.ids, src.imgs, src.cvec, src.checks);
-#endif
-                    gone.insert(gone.end(), on_ssd.begin(), on_ssd.end());
-                }
+                // SSD superseded copies are deliberately NOT dropped here. Deleting the old snapshot before the
+                // replacement is durably written loses the conversation's only restart-surviving copy whenever the
+                // new park fails the physical-RAM gate: the snapshot must be captured into host RAM first, and under
+                // RAM pressure it cannot be, so the park skips — leaving the SSD tier empty and the next restart with
+                // nothing to adopt (a full cold re-prefill). ConversationSpill::put() already drops superseded entries
+                // AFTER a successful write (every spill path goes through it), and the idle writer / LRU clean the
+                // rest, so a failed park keeps the old SSD snapshot and a restart resumes stale-by-delta (re-prefilling
+                // only the new tokens) instead of losing the chat. RAM-tier superseded copies still go above. (12/26)
                 for (const size_t n : gone)
                     std::fprintf(stderr, "strata serve: conversation cache: dropped superseded snapshot %zu tokens (extended by %zu)\n",
                                  n, src.ids.size());
