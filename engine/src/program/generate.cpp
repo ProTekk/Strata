@@ -1459,6 +1459,10 @@ struct Options {
     /// stop (QUIT / EOF) writes the rest, and a snapshot the RAM tier cannot take goes to the tier at once.  0: no idle writes (stop and oversized stay).
     int64_t conversation_spill_idle_s = 20;
     int64_t conversation_spill_mib = -1;
+    /// --conversation-spill-max-age-s N: drop SSD-tier entries whose index file has not been written or read for N
+    /// seconds — age-based cleanup of stale conversations (0 = off, the default, where cleanup stays cap/LRU-driven).
+    /// Swept at restart (adopt) and on demand; complements the cap, which only reclaims under pressure.
+    int64_t conversation_spill_max_age_s = 0;
     bool session_save_reclaim = false;
     /// --serve: also keep a checkpoint every N freshly read prompt tokens (0 = only at the last turn boundary)
     int64_t prompt_cache_every = 16384;
@@ -4750,6 +4754,7 @@ int main(int argc, char** argv) {
         else if (a == "--conversation-cache-mib" || a == "--conversation-cache-slots" ||
                  a == "--conversation-cache-min-free-mib" || a == "--conversation-cache-min-tokens" ||
                  a == "--conversation-cache-park-gain" || a == "--conversation-spill-mib" ||
+                 a == "--conversation-spill-max-age-s" ||
                  a == "--conversation-cache-rewind-keep" || a == "--conversation-spill-idle-s" ||
                  a == "--session-min-free-mib" || a == "--memory-limit-mib") {
             const std::string value = next(a.c_str());
@@ -4770,6 +4775,7 @@ int main(int argc, char** argv) {
             else if (a == "--conversation-cache-rewind-keep") o.conversation_cache_rewind_keep = number;
             else if (a == "--session-min-free-mib") o.session_min_free_mib = number;
             else if (a == "--conversation-spill-mib") o.conversation_spill_mib = number;
+            else if (a == "--conversation-spill-max-age-s") o.conversation_spill_max_age_s = number;
             else if (a == "--conversation-spill-idle-s") o.conversation_spill_idle_s = number;
             else if (a == "--memory-limit-mib") o.memory_limit_mib = number;
             else o.conversation_cache_slots = (int) number;
@@ -18765,6 +18771,7 @@ int main(int argc, char** argv) {
                                               "a folder of this process is used\n", e.c_str());
                 } catch (...) {}
             }
+            if (o.conversation_spill_max_age_s > 0) spill.set_max_age((uint64_t) o.conversation_spill_max_age_s);
             if (cap > 0 && !spill.open(root, cap, why, &cleaned, persist_id ? &*persist_id : nullptr, &adopted)) cap = 0;
             if (cap > 0) {
                 std::fprintf(stderr, "strata serve: conversation cache: SSD tier in %s, up to %llu MiB%s%s\n", spill.dir().string().c_str(),

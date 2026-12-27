@@ -216,6 +216,21 @@ int main() {
             ConversationSpill t;
             check(t.open(proot, cap, e, nullptr, &A, &adopted) && adopted == 1 && !fs::exists(f0), "damage: a cut index file drops its entry");
         }
+        {   // age-based cleanup (TTL): a fresh root, two entries, one aged past the max age is swept; no max age = no-op
+            const fs::path trot = fs::temp_directory_path() / ("strata-spill-ttl-" + std::to_string(std::random_device{}()));
+            fs::remove_all(trot, ec);
+            ConversationSpill s;
+            std::string te;
+            size_t ad = 0;
+            check(s.open(trot, uint64_t(8) << 20, te, nullptr, &A, &ad) &&
+                      s.put(img({60, 61}, 1), A, te) && s.put(img({70, 71}, 2), A, te) && s.size() == 2, "ttl: two entries on a fresh root");
+            check(s.sweep_max_age() == 0 && s.size() == 2, "ttl: no max age set, the sweep is a no-op");
+            const fs::path m0 = fs::path(s.entry(0).file).replace_extension(".meta");
+            fs::last_write_time(m0, fs::file_time_type::clock::now() - std::chrono::seconds(7200), ec);
+            s.set_max_age(3600);
+            check(s.sweep_max_age() == 1 && s.size() == 1, "ttl: the 2-hour-old entry is swept, the recent kept");
+            fs::remove_all(trot, ec);
+        }
         fs::remove_all(proot, ec);
     }
     fs::remove_all(root, ec);

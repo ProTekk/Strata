@@ -772,6 +772,13 @@ public:
     }
 
     void drop(size_t i) { std::lock_guard<std::mutex> lk(mu_); drop_locked(i); }
+    /// Age-based cleanup limit (seconds; 0 = off, the default). Set before or after open(); a sweep runs at the next
+    /// adopt (restart) and on demand via sweep_max_age(). Stale = the entry's index file untouched (written or read)
+    /// for longer than this.
+    void set_max_age(uint64_t seconds) { std::lock_guard<std::mutex> lk(mu_); max_age_s_ = seconds; }
+    uint64_t max_age() const { std::lock_guard<std::mutex> lk(mu_); return max_age_s_; }
+    /// Runs the age sweep now (drops entries past max_age); returns the count dropped. 0 when no max age is set.
+    size_t sweep_max_age() { std::lock_guard<std::mutex> lk(mu_); return sweep_max_age_locked(); }
     /// Drops entry `serial` and its file; false when it was not listed.
     bool drop_serial(uint64_t serial) {
         std::lock_guard<std::mutex> lk(mu_);
@@ -1101,7 +1108,23 @@ private:
             if (victim == SIZE_MAX) break;
             drop_locked(victim);
         }
+        sweep_max_age_locked();   // (age-based cleanup of stale entries, when a max age is configured)
         return entries_.size();
+    }
+    /// Drops entries whose index file has not been written or read within max_age_s_ — the meta mtime tracks BOTH (a read
+    /// touches it, take_serial), so this is last-USE age, not last-write age. No-op when max_age_s_ is 0 (the default:
+    /// cleanup stays cap/LRU-driven). Caller holds mu_; returns the count dropped.
+    size_t sweep_max_age_locked() {
+        if (max_age_s_ == 0) return 0;
+        const auto cutoff = std::filesystem::file_time_type::clock::now() - std::chrono::seconds(max_age_s_);
+        size_t n = 0;
+        for (size_t i = entries_.size(); i-- > 0;) {
+            if (entries_[i].peer) continue;   // (another replica's folder: never deleted here)
+            std::error_code ec;
+            const auto t = std::filesystem::last_write_time(meta_path(entries_[i].file), ec);
+            if (!ec && t < cutoff) { drop_locked(i); ++n; }
+        }
+        return n;
     }
     void drop_locked(size_t i) {
         if (entries_.at(i).peer) {   // another replica's file: only forgotten here, never deleted
@@ -1131,6 +1154,7 @@ private:
     SpillBudget budget_;
     std::vector<Entry> entries_;
     uint64_t next_serial_ = 1, tick_ = 0;
+    uint64_t max_age_s_ = 0;   // age-based cleanup limit (seconds); 0 = off (cap/LRU-driven only)
 };
 
 /// The best prefix a parked image gives `prompt`, by the RAM cache's rule (its live state or a checkpoint, same pictures, same
