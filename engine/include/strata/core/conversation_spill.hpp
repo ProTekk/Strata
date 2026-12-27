@@ -761,6 +761,91 @@ public:
         if (ok) out = std::move(image);
         return ok;
     }
+    // Phase 1 of a streaming restore: parse the header + running state + checkpoints (headers_only — no K/V buffers) so
+    // the caller can validate + park the outgoing branch BEFORE phase 2 streams the K/V to the device (streaming during
+    // take_serial would clobber the outgoing K/V before it is parked). The delta chain's running state wins and the chain
+    // is gap-checked here; their K/V is re-read + applied on the device in phase 2. `base_file`/`delta_files`/`base_tokens`
+    // are returned for phase 2. The image carries the final state + the base K/V layer count with empty K/V buffers.
+    bool take_serial_streaming(uint64_t serial, const SessionFileIdentity& id, const SessionReadLimits& limits,
+                               SavedConversation& out, std::string& error, std::string& base_file,
+                               std::vector<std::filesystem::path>& delta_files, int64_t& base_tokens,
+                               bool* ram_short = nullptr) {
+        if (ram_short) *ram_short = false;
+        std::filesystem::path f;
+        bool peer = false, keep = false;
+        delta_files.clear();
+        base_tokens = 0;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            const size_t i = index_locked(serial);
+            if (i == SIZE_MAX) { error = "no such SSD entry"; return false; }
+            f = entries_[i].file;
+            peer = entries_[i].peer;
+            keep = peer || ns_.persistent();
+            delta_files = entries_[i].deltas;
+            base_tokens = entries_[i].base_tokens;
+            entries_[i].used = ++tick_;
+            if (!peer) {
+                std::error_code ec;
+                std::filesystem::last_write_time(meta_path(f), std::filesystem::file_time_type::clock::now(), ec);
+            }
+            if (!keep) {
+                budget_.drop(entries_[i].bytes);
+                entries_.erase(entries_.begin() + (std::ptrdiff_t) i);
+            }
+        }
+        base_file = f.string();
+        SavedConversation image;
+        size_t read = 0;
+        SessionStatus st;
+        bool ok = false;
+        try {
+            ok = session_file_read_streaming(f.string(), id, limits, nullptr, image, read, error, /*headers_only=*/true, &st);
+            int64_t expect_from = base_tokens;
+            for (const auto& dp : delta_files) {
+                int64_t dfrom = 0, dto = 0;
+                SavedConversation dmeta;
+                size_t dbytes = 0;
+                SessionStatus dst;
+                bool dok = false;
+                try { dok = session_delta_read(dp.string(), id, dfrom, dto, dmeta, dbytes, error, limits, &dst); }
+                catch (const std::bad_alloc&) { dst.error = SessionError::memory; error = "not enough RAM to read a delta"; }
+                if (!dok) {
+                    ok = false;
+                    if (dst.error == SessionError::memory && ram_short) *ram_short = true;
+                    break;
+                }
+                if (dfrom != expect_from) {
+                    error = "delta chain gap: expected from " + std::to_string(expect_from) + ", got " + std::to_string(dfrom);
+                    ok = false;
+                    break;
+                }
+                image.live = dmeta.live;             // the running state wins; the K/V is applied on the device in phase 2
+                image.checkpoints = dmeta.checkpoints;
+                expect_from = dto;
+            }
+        } catch (const std::bad_alloc&) {
+            st.error = SessionError::memory;
+            error = "not enough RAM to read it";
+        }
+        const bool short_of_ram = !ok && st.error == SessionError::memory;
+        if (ram_short) *ram_short = short_of_ram;
+        if (!keep) {
+            std::error_code ec;
+            std::filesystem::remove(f, ec);
+            for (const auto& dp : delta_files) std::filesystem::remove(dp, ec);
+        } else if (!ok && !short_of_ram) {
+            std::lock_guard<std::mutex> lk(mu_);
+            const size_t i = index_locked(serial);
+            if (i != SIZE_MAX) {
+                if (entries_[i].peer) entries_.erase(entries_.begin() + (std::ptrdiff_t) i);
+                else drop_locked(i);
+            }
+        }
+        image.kv_on_device = true;   // (phase 2 streams the K/V to the device; validate/restore skip the host K/V path)
+        if (ok) out = std::move(image);
+        return ok;
+    }
     bool take(size_t i, const SessionFileIdentity& id, const SessionReadLimits& limits, SavedConversation& out, std::string& error) {
         uint64_t serial = 0;
         {

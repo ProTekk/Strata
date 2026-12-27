@@ -918,6 +918,36 @@ bool conversation_kv_restore(const ConversationKv& image, const QsaState& st, co
     return refresh_residency(st, g, upto, error);
 }
 
+bool conversation_kv_restore_offset(const ConversationKv& image, const QsaState& st, const ModelGeometry& g,
+                                    int64_t from_tokens, int64_t upto, bool index, std::string& error) {
+    conversation_park_join();
+    const int64_t page = image.page_size > 0 ? image.page_size : strata::kernels::qsa_real_shapes().page_size;
+    const int64_t idx_block = strata::kernels::qsa_real_shapes().idx_block;
+    if (page <= 0 || idx_block <= 0) { error = "restore_offset: invalid runtime shapes"; return false; }
+    const int64_t from_cells = (from_tokens / page) * page;
+    const int64_t to_cells = ((upto + page - 1) / page) * page;
+    const int64_t from_pooled = from_tokens / idx_block;
+    const int64_t to_pooled = upto > 0 ? upto / idx_block + 1 : 0;
+    if (from_cells < 0 || from_cells > to_cells) { error = "restore_offset: invalid from extent"; return false; }
+    const auto dst = pools(st);
+    const std::array<const ConversationBuffer*, 5> src = {&image.k, &image.v, &image.k_scale, &image.v_scale, &image.pooled};
+    // per-unit bytes from the image's own layout (the device state shares it); the device offset of each part
+    std::array<size_t, 5> off{};
+    for (size_t i = 0; i < 4; ++i) off[i] = image.cells > 0 ? src[i]->size() / (size_t) image.cells : 0;
+    off[4] = image.pooled_rows > 0 ? src[4]->size() / (size_t) image.pooled_rows : 0;
+    off[0] *= (size_t) from_cells; off[1] *= (size_t) from_cells; off[2] *= (size_t) from_cells; off[3] *= (size_t) from_cells;
+    off[4] *= (size_t) from_pooled;
+    for (size_t i = 0; i < src.size(); ++i) {
+        if (src[i]->size() == 0) continue;
+        if (!src[i]->visit(0, src[i]->size(), [&](const uint8_t* p, size_t n, size_t at) {
+                return transfer(static_cast<uint8_t*>(dst[i]) + off[i] + at, p, n, error);
+            })) return false;
+    }
+    if (src[4]->size() > 0 && !sync_e12_shadow_quantize(st, to_pooled, false, error)) return false;
+    sync_ring_positions(st, upto, upto);
+    return refresh_residency(st, g, upto, error);
+}
+
 bool conversation_kv_restore_prefix(const ConversationKv& image, const QsaState& st, const ModelGeometry& g,
                                     int64_t captured, int64_t upto, bool index, std::string& error) {
     const VramKvSlot* slot = vram_kv_find(image.dev_tag);   // (STRATA_PARK_VRAM_MIB, as in conversation_kv_restore)

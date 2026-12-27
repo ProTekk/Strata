@@ -1490,6 +1490,108 @@ bool session_file_read(const std::string& path, const SessionFileIdentity& id, S
     return ok;
 }
 
+bool session_file_read_streaming(const std::string& path, const SessionFileIdentity& id,
+                                 const SessionReadLimits& limits,
+                                 const std::function<bool(size_t, ConversationKv&)>& on_kv,
+                                 SavedConversation& image, size_t& bytes, std::string& error,
+                                 bool headers_only, SessionStatus* status) {
+    SessionStatus st;
+    error.clear();
+    st.error = SessionError::invalid;
+    auto refuse = [&](SessionError k, const std::string& m) { st.error = k; if (!error.empty() || m.empty()) {} else error = m; if (status) *status = st; return false; };
+    RawFile raw;
+    uint64_t size = 0;
+    if (!raw.open_session(path, size)) return refuse(raw.refused() ? SessionError::invalid : raw.kind(), "session file: " + path + ": " + raw.error());
+    if (size < kHeader + kTrailer) return refuse(SessionError::invalid, "session file: size below the minimum");
+    const uint64_t max_size = session_read_max_file_bytes(limits);
+    if (size > max_size || size > (uint64_t) std::numeric_limits<size_t>::max()) return refuse(SessionError::invalid, "session file: size exceeds this engine's limit");
+    FileSource f(raw);
+    if (!f.ok()) return refuse(SessionError::memory, "session file: " + f.error());
+    if (limits.progress) f.progress.emplace(limits.progress);
+    f.expected = size;
+    uint8_t h[kHeader];
+    if (!f.read(h, kHeader)) return refuse(f.kind(), "session file: header read error: " + f.error());
+    uint32_t version = 0, hsize = 0;
+    uint64_t model = 0, config = 0, payload = 0, r0 = 0, r1 = 0, hh = 0;
+    std::memcpy(&version, h + 8, 4); std::memcpy(&hsize, h + 12, 4);
+    std::memcpy(&model, h + 16, 8); std::memcpy(&config, h + 24, 8); std::memcpy(&payload, h + 32, 8);
+    std::memcpy(&r0, h + 40, 8); std::memcpy(&r1, h + 48, 8); std::memcpy(&hh, h + 56, 8);
+    if (std::memcmp(h, kMagic, 8) != 0) return refuse(SessionError::invalid, "session file: not a Strata session file (magic)");
+    if (hh != session_hash64(h, 56, 0)) return refuse(SessionError::invalid, "session file: header checksum mismatch");
+    if (version != kVersion) return refuse(SessionError::invalid, "session file: unsupported version " + std::to_string(version));
+    if (hsize != kHeader || r0 || r1) return refuse(SessionError::invalid, "session file: invalid header fields");
+    if (model != id.model) return refuse(SessionError::invalid, "session file: saved with another model (model fingerprint differs)");
+    if (config != id.config) return refuse(SessionError::invalid, "session file: saved with another engine configuration (config fingerprint differs)");
+    if (payload > size || size - kHeader - kTrailer != payload) return refuse(SessionError::invalid, "session file: size does not match the header");
+    SavedConversation parsed;
+    In in{&f, SessionHasher(0), payload, error, limits};
+    for (auto& g : parsed.geometry) if (!in.i64(g)) return refuse(in.kind, "");
+    if (in.limits.geometry && *in.limits.geometry != parsed.geometry) return refuse(SessionError::invalid, "session file: saved with another model geometry than this runtime's");
+    uint64_t cvec = 0;
+    if (!in.i64(parsed.layer_lo) || !in.i64(parsed.layer_hi) || !in.u64(cvec)) return refuse(in.kind, "");
+    if (in.limits.layer_range && (in.limits.layer_range->first != parsed.layer_lo || in.limits.layer_range->second != parsed.layer_hi))
+        return refuse(SessionError::invalid, "session file: saved with another layer range than this runtime's");
+    if (cvec > 1) return refuse(SessionError::invalid, "session file: invalid cvec flag");
+    parsed.cvec = cvec == 1;
+    if (!get_checkpoint(in, parsed.live)) return refuse(in.kind, "");
+    uint64_t nck = 0;
+    if (!in.count(nck, 72, in.limits.max_checkpoints)) return refuse(in.kind, "");
+    parsed.checkpoints.resize((size_t) nck);
+    for (auto& c : parsed.checkpoints) if (!get_checkpoint(in, c)) return refuse(in.kind, "");
+    // stream the K/V layers: read each into a host buffer, hand it to on_kv (device restore), keep only the header
+    uint64_t n = 0;
+    if (!in.count(n, 96, in.limits.max_kv_layers)) return refuse(in.kind, "");
+    parsed.kv.resize((size_t) n);
+    if (headers_only) {
+        // Phase 1 of a streaming restore: header, running state, checkpoints and the K/V layer count are parsed and
+        // validated, then we stop BEFORE the K/V buffers. The caller parks the outgoing branch, then phase 2 re-opens
+        // and streams the K/V to the device. The payload checksum is verified in phase 2 (when the K/V is read).
+        image = std::move(parsed);
+        bytes = (size_t) size;
+        st.error = SessionError::none;
+        if (status) *status = st;
+        return true;
+    }
+    for (uint64_t j = 0; j < n; ++j) {
+        ConversationKv k;
+        in.kv_layer = (size_t) j;
+        int64_t format = 0;
+        if (!in.i64(format) || !in.i64(k.cells) || !in.i64(k.heads) || !in.i64(k.head_dim) ||
+            !in.i64(k.page_size) || !in.i64(k.pooled_rows) || !in.i64(k.idx_dim)) return refuse(in.kind, "");
+        if (format < INT32_MIN || format > INT32_MAX) return refuse(SessionError::invalid, "session file: invalid K/V format");
+        k.format = (int) format;
+        if (!in.buffer(k.k, 0) || !in.buffer(k.v, 1) || !in.buffer(k.k_scale, 2) || !in.buffer(k.v_scale, 3) ||
+            !in.buffer(k.pooled, 4)) return refuse(in.kind, "");
+        if (!on_kv((size_t) j, k)) return refuse(SessionError::io, "session file: K/V layer " + std::to_string(j) + " restore failed");
+        ConversationKv header;   // keep the header, release the buffers (they are on the device now)
+        header.format = k.format; header.cells = k.cells; header.heads = k.heads; header.head_dim = k.head_dim;
+        header.page_size = k.page_size; header.pooled_rows = k.pooled_rows; header.idx_dim = k.idx_dim;
+        parsed.kv[(size_t) j] = std::move(header);
+    }
+#ifdef STRATA_WITH_LOOP
+    parsed.loop_key = 0;
+    if (in.left == 16) {
+        uint64_t magic = 0, lk = 0;
+        if (!in.u64(magic) || !in.u64(lk)) return refuse(in.kind, "");
+        if (magic != 0x4c4f4f504b455931ull) return refuse(SessionError::invalid, "session file: invalid trailing payload bytes");
+        parsed.loop_key = lk;
+    }
+#endif
+    if (in.left) return refuse(SessionError::invalid, "session file: payload has " + std::to_string(in.left) + " unparsed bytes");
+    uint8_t t[kTrailer];
+    if (!f.read(t, kTrailer)) return refuse(f.kind(), "session file: trailer read error: " + f.error());
+    uint64_t ph = 0;
+    std::memcpy(&ph, t, 8);
+    if (ph != in.hash.digest()) return refuse(SessionError::invalid, "session file: payload checksum mismatch");
+    if (std::memcmp(t + 8, kEnd, 8) != 0) return refuse(SessionError::invalid, "session file: bad end marker");
+    parsed.kv_on_device = true;
+    image = std::move(parsed);
+    bytes = (size_t) size;
+    st.error = SessionError::none;
+    if (status) *status = st;
+    return true;
+}
+
 bool session_delta_write(const std::string& path, const SavedConversation& meta, const std::vector<SessionKvSource>& sources,
                          int64_t from_tokens, int64_t to_tokens, const SessionFileIdentity& id, size_t& bytes,
                          std::string& error, const SessionWriteOptions& options, SessionStatus* status) {

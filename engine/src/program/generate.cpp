@@ -791,6 +791,16 @@ bool park_incremental_env() {
     static const bool on = [] { const char* v = ::strata::program::RuntimeConfig::value("STRATA_PARK_INCREMENTAL"); return v != nullptr && v[0] == '1'; }();
     return on;
 }
+// STRATA_STREAMING_RESTORE=1 (opt-in, default off): restore a deep SSD-tier conversation by streaming its K/V to the
+// device layer by layer instead of building a whole host image. Phase 1 (take_serial_streaming) reads the header +
+// running state (small) so the caller can park the outgoing branch; phase 2 (stream_kv_into_device) then streams the
+// base K/V + applies the delta chain on the device. The host peak is ONE K/V layer, not the whole snapshot, so a
+// conversation larger than host RAM resumes instead of being refused (cold re-prefill). Engaged when the whole-image
+// read would not fit; a layer split or any failure falls back to the whole-image path. See docs/bench-results/2026-12-26-hkv-incremental/.
+bool streaming_restore_env() {
+    static const bool on = [] { const char* v = ::strata::program::RuntimeConfig::value("STRATA_STREAMING_RESTORE"); return v != nullptr && v[0] == '1'; }();
+    return on;
+}
 // STRATA_CKPT_POOL: unset = the engine's default (on in a single-stage serve with a conversation cache: park_pool_plan), 0 = off, any
 // other value = on.  -1 unset, 0 off, 1 on (read once)
 int ckpt_pool_env_state() {
@@ -2854,6 +2864,50 @@ static void print_startup_gpu_report(const std::vector<int>& devices) {
 #endif
     std::fprintf(stderr, "strata generate: GPU memory right now (best effort):\n%s\n",
                  gr::format_gpu_memory_report(cards, self).c_str());
+}
+
+// Phase 2 of a streaming restore: stream the base K/V to the device layer by layer (host peak = ONE layer, not the whole
+// image), then apply the delta chain on the device via the offset restore. Called AFTER the caller parks the outgoing
+// branch — streaming during take_serial would clobber the outgoing K/V before it is parked. `image` keeps its phase-1
+// running state; this fills its K/V headers and leaves the K/V on the device (kv_on_device is already set on it). The
+// base extent comes from the base file's own running state (parsed before its K/V), so it is correct with or without deltas.
+static bool stream_kv_into_device(const std::string& base_file, const std::vector<std::filesystem::path>& delta_files,
+                                  strata::core::SavedConversation& image, const strata::core::SessionState& ss,
+                                  const strata::core::ModelGeometry& g, const strata::core::SessionFileIdentity& id,
+                                  strata::core::SessionReadLimits& limits, const strata::core::QsaState* draft,
+                                  std::string& error) {
+    namespace cc = strata::core;
+    const int64_t qsa = ss.qsa_alloc;
+    cc::SavedConversation tmp;
+    size_t read = 0;
+    bool ok = cc::session_file_read_streaming(
+        base_file, id, limits,
+        [&](size_t layer, cc::ConversationKv& kv) {
+            const int64_t upto = (int64_t) tmp.live.ids.size();   // the base's own token extent (live is parsed before its K/V)
+            if ((int64_t) layer < qsa)
+                return cc::conversation_kv_restore(kv, ss.qsa_states[ss.qsa_ord0 + layer], g, upto, true, error);
+            if (draft) return cc::conversation_kv_restore(kv, *draft, g, upto, false, error);
+            return true;
+        },
+        tmp, read, error, /*headers_only=*/false);
+    if (!ok) return false;
+    image.kv = std::move(tmp.kv);   // headers only; the K/V bytes are on the device now
+    // deltas: apply each on the device at its cell offset, extending the base extent (chain already gap-checked in phase 1)
+    for (const auto& dp : delta_files) {
+        cc::SavedConversation dmeta;
+        int64_t dfrom = 0, dto = 0;
+        size_t dbytes = 0;
+        if (!cc::session_delta_read(dp.string(), id, dfrom, dto, dmeta, dbytes, error, limits)) return false;
+        for (size_t j = 0; j < dmeta.kv.size(); ++j) {
+            if ((int64_t) j < qsa) {
+                if (!cc::conversation_kv_restore_offset(dmeta.kv[j], ss.qsa_states[ss.qsa_ord0 + j], g, dfrom, dto, true, error))
+                    return false;
+            } else if (draft) {
+                if (!cc::conversation_kv_restore_offset(dmeta.kv[j], *draft, g, dfrom, dto, false, error)) return false;
+            }
+        }
+    }
+    return true;
 }
 
 /// The pre-launch hook's patch: the changed entries of the host's residency table (`idx`) as (index, entry) pairs into
@@ -28413,6 +28467,12 @@ int main(int argc, char** argv) {
                 if (!fits) continue;
             }
             std::optional<strata::core::SavedConversation> incoming;
+            // STRATA_STREAMING_RESTORE: when the incoming SSD conversation is restored by streaming, phase 2 streams its
+            // K/V to the device at the restore below; `stream_base_file`/`stream_deltas` carry the file chain that
+            // take_serial_streaming returned. False (a normal whole-image read) leaves them unused.
+            bool stream_restore = false;
+            std::string stream_base_file;
+            std::vector<std::filesystem::path> stream_deltas;
             // A checkpoint inside ANOTHER parked conversation (a sibling subagent's system prompt and tools, say) is
             // borrowed: its K/V up to there and the checkpoint come over, and that conversation stays parked for its
             // own next turn (ConversationCache::borrows).  Everything else is taken whole, as before.
@@ -28567,14 +28627,35 @@ int main(int argc, char** argv) {
                             }
                         }
                         bool ram_short = false;
-                        if (strata::core::conversation_session_read_limits(limits, active_ss(0), g, use_mtp ? &active_mtp().kv_state() : nullptr,
-                                (uint64_t) o.max_context, (uint64_t) std::max(o.prompt_cache, 1), why) &&
-                            spill.take_serial(sp.serial, *spill_id, limits, image, why, &ram_short))
+                        const bool limits_ok = strata::core::conversation_session_read_limits(limits, active_ss(0), g, use_mtp ? &active_mtp().kv_state() : nullptr,
+                                (uint64_t) o.max_context, (uint64_t) std::max(o.prompt_cache, 1), why);
+                        // STRATA_STREAMING_RESTORE: when the whole-image read would not fit even after the evict above,
+                        // stream the K/V to the device instead (phase 1 here; phase 2 at the restore). Streaming needs only
+                        // one K/V layer of host RAM, so it resumes a conversation the whole-image path had to refuse.
+                        bool use_streaming = false;
+                        if (limits_ok && streaming_restore_env()) {
+                            const auto mem0 = strata::core::sample_host_memory();
+                            const uint64_t need0 = strata::core::session_read_peak_bytes(sp_bytes);
+                            use_streaming = !strata::core::conversation_memory_admit(
+                                mem0 ? std::optional<uint64_t>(mem0->available) : std::nullopt, need0, floor);
+                        }
+                        if (limits_ok && use_streaming) {
+                            int64_t bt = 0;
+                            if (spill.take_serial_streaming(sp.serial, *spill_id, limits, image, why, stream_base_file, stream_deltas, bt, &ram_short)) {
+                                from_ssd = true;
+                                stream_restore = true;
+                            } else if (!ram_short) {
+                                spill.drop_serial(sp.serial);
+                            } else if (spill.persistent()) {
+                                why += "; kept on the SSD tier for a later request";
+                            }
+                        } else if (limits_ok && spill.take_serial(sp.serial, *spill_id, limits, image, why, &ram_short)) {
                             from_ssd = true;
-                        else if (!ram_short)
+                        } else if (!ram_short) {
                             spill.drop_serial(sp.serial);   // (limits that cannot be formed: the entry cannot be read here either)
-                        else if (spill.persistent())
+                        } else if (spill.persistent()) {
                             why += "; kept on the SSD tier for a later request";
+                        }
                     } catch (const std::bad_alloc&) {
                         why = "not enough RAM to read it";
                         if (!spill.persistent()) spill.drop_serial(sp.serial);   // (persistent: the file is intact, it stays)
@@ -29292,6 +29373,31 @@ int main(int argc, char** argv) {
                         std::fprintf(stderr, "strata serve: %s\n", oom.c_str());
                         std::printf("ERR %s\n", oom.c_str());
                         std::fflush(stdout);
+                        continue;
+                    }
+                }
+                // STRATA_STREAMING_RESTORE phase 2: the outgoing branch is parked, so stream this conversation's K/V to
+                // the device now (one layer at a time; host peak = one layer, not the whole snapshot). A failure retries
+                // the request (as for a pool OOM below) rather than decoding from a half-streamed session.
+                if (stream_restore && incoming) {
+                    strata::core::SessionReadLimits slimits;
+                    std::string swhy;
+                    const uint64_t sfloor = (uint64_t) o.conversation_cache_min_free_mib << 20;
+                    slimits.admit = [sfloor, &o](uint64_t need, std::string& w) {
+                        const auto mem = strata::core::sample_host_memory();
+                        if (strata::core::conversation_memory_admit(mem ? std::optional<uint64_t>(mem->available) : std::nullopt, need, sfloor)) return true;
+                        w = "not enough RAM to stream it (" + std::to_string(need >> 20) + " MiB plus a floor of " +
+                            std::to_string((long long) o.conversation_cache_min_free_mib) + " MiB needed, " + ram_note(mem) + ")";
+                        return false;
+                    };
+                    const strata::core::QsaState* sdraft = use_mtp && (stages.empty() || mtp_first) ? &active_mtp().kv_state() : nullptr;
+                    if (!strata::core::conversation_session_read_limits(slimits, active_ss(0), g, sdraft,
+                            (uint64_t) o.max_context, (uint64_t) std::max(o.prompt_cache, 1), swhy) ||
+                        !stream_kv_into_device(stream_base_file, stream_deltas, *incoming, active_ss(0), g, *spill_id, slimits, sdraft, err)) {
+                        std::fprintf(stderr, "strata serve: conversation cache: streaming restore failed (%s); rereading the prompt\n", err.c_str());
+                        incoming.reset();
+                        stream_restore = false;
+                        err.clear();
                         continue;
                     }
                 }

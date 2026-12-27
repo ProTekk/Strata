@@ -37,6 +37,13 @@ bool conversation_kv_copy(const QsaState& from, const QsaState& to, const ModelG
 // restore followed by a rewind to a checkpoint.
 bool conversation_kv_restore_prefix(const ConversationKv& image, const QsaState& state, const ModelGeometry& g,
                                     int64_t captured, int64_t upto, bool include_index, std::string& error);
+// Restores an image whose cells are a DELTA TAIL into the device state at a cell offset: the image's leading cell
+// lands at device cell `from_cells` (page-aligned down from from_tokens), not 0 — so a delta's K/V overwrites the
+// matching tail of an already-restored base without a host-side merge. `upto` is the FULL extent after the delta; the
+// finalize (ring positions, residency refresh, pooled shadow quantize) runs over it. The device state must already hold
+// the base [0, from_cells) and its arena must span `upto`. Streaming restore uses this to apply deltas on the device.
+bool conversation_kv_restore_offset(const ConversationKv& image, const QsaState& state, const ModelGeometry& g,
+                                    int64_t from_tokens, int64_t upto, bool include_index, std::string& error);
 // Diagnostic read-back after a synchronized restore. Uses 64 KiB of stack
 // workspace, compares authoritative bytes and resident draft-ring pages, and
 // fingerprints the authoritative payload only. Never changes model state.

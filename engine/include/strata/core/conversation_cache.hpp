@@ -238,6 +238,9 @@ struct SavedConversation {
     ConversationCheckpoint live;
     std::vector<ConversationCheckpoint> checkpoints;
     std::vector<ConversationKv> kv; // main layers followed by the draft layer
+    // True when a streaming restore already put the K/V on the device (session_file_read_streaming): image.kv then
+    // carries only each layer's header, and the caller skips the host->device K/V restore. False for a normal read.
+    bool kv_on_device = false;
     bool cvec = true;
 #ifdef STRATA_WITH_LOOP
     uint64_t loop_key = 0; // looped adapter execution mode key (0 = stock, 1 = T=1 bypass, >=2 = looped config hash)

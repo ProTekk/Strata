@@ -245,6 +245,17 @@ bool session_file_read(const std::string& path, const SessionFileIdentity& id, S
                        size_t& bytes, std::string& error, const SessionReadLimits& limits = {},
                        SessionStatus* status = nullptr);
 
+// Streaming read for deep conversations that exceed host RAM: parses the header + running state + checkpoints into
+// `image` (image.kv keeps each layer's HEADER but not its buffers), then yields each K/V layer in order to `on_kv`,
+// which restores it to the device; the layer's host buffers are freed before the next, so the host never holds the
+// whole K/V at once. `image.kv_on_device` is set so the caller skips the host->device K/V restore. The RAM gate is the
+// caller's (it must admit the state + ONE layer, not the whole file). Fail-closed on any mismatch, as session_file_read.
+bool session_file_read_streaming(const std::string& path, const SessionFileIdentity& id,
+                                 const SessionReadLimits& limits,
+                                 const std::function<bool(size_t layer, ConversationKv&)>& on_kv,
+                                 SavedConversation& image, size_t& bytes, std::string& error,
+                                 bool headers_only = false, SessionStatus* status = nullptr);
+
 // Incremental delta (Phase 2): a v1 payload whose K/V holds only the new cells [from_cells, to_cells), with a
 // delta header carrying from_tokens/to_tokens. `meta` holds the running state + checkpoints at to_tokens (meta.kv
 // empty); `sources` stream the new cells. Restore reads a base snapshot then applies deltas in order. Same atomic
