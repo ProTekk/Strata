@@ -19353,6 +19353,10 @@ int main(int argc, char** argv) {
                             const size_t base_i = spill.find_base(src.ids, src.imgs, src.cvec, base_cur);
 #endif
                             if (base_i != SIZE_MAX) {
+                                // the entry already covers this conversation (no new cells since its last park): an
+                                // idle re-park of an unchanged conversation has nothing to append — skip it instead of
+                                // writing a running-state-only delta with zero K/V cells.
+                                if ((int64_t) src.ids.size() <= base_cur) return true;
                                 strata::core::SavedConversation dmeta;
                                 std::vector<strata::core::SessionKvSource> dsources;
                                 std::string derr;

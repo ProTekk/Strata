@@ -555,7 +555,68 @@ public:
                 error = "the entry's index file could not be written";
                 return false;
             }
+            // bound the chain: once it reaches kCompactDeltas, merge it into a fresh whole base. An optimization —
+            // a failure here leaves a valid (longer) chain and is retried on a later park.
+            if (e.deltas.size() >= kCompactDeltas) {
+                std::string cerr;
+                (void) compact_locked(j, id, cerr);
+            }
         }
+        return true;
+    }
+
+    // Merge the delta chain into a fresh whole base, bounding chain length + restore cost. Caller holds mu_
+    // (triggered by put_delta once the chain reaches kCompactDeltas). Crash-safe ordering: the merged base is
+    // written to a temp file, renamed over the base, the index rewritten without the chain, then the old delta
+    // files removed — a crash anywhere leaves a stale-but-valid or fully-correct entry, never a corrupt chain.
+    static constexpr size_t kCompactDeltas = 8;
+    bool compact_locked(size_t i, const SessionFileIdentity& id, std::string& error) {
+        Entry& e = entries_[i];
+        if (e.peer || e.deltas.empty()) return true;
+        SavedConversation full;
+        size_t fbytes = 0;
+        if (!session_file_read(e.file.string(), id, full, fbytes, error)) return false;
+        int64_t expect = e.base_tokens;
+        for (const auto& dp : e.deltas) {
+            int64_t dfrom = 0, dto = 0;
+            SavedConversation dm;
+            size_t db = 0;
+            if (!session_delta_read(dp.string(), id, dfrom, dto, dm, db, error)) return false;
+            if (dfrom != expect) { error = "compaction: delta chain gap"; return false; }
+            const ModelGeometry g{};
+            if (!conversation_delta_apply(full, dm, dfrom, dto, g, error)) return false;
+            expect = dto;
+        }
+        std::filesystem::path tpath = e.file;
+        tpath += ".compact.tmp";
+        size_t nwritten = 0;
+        if (!session_file_write(tpath.string(), full, id, nwritten, error)) {
+            std::error_code ec; std::filesystem::remove(tpath, ec);
+            return false;
+        }
+        auto old_deltas = e.deltas;
+        budget_.drop(e.bytes);
+        e.deltas.clear();
+        e.base_tokens = expect;
+        e.cur_tokens = expect;
+        e.bytes = nwritten;
+        e.live = stub(full.live);
+        e.checkpoints.clear();
+        for (const auto& c : full.checkpoints) e.checkpoints.push_back(stub(c));
+        std::error_code ec;
+        std::filesystem::rename(tpath, e.file, ec);
+        if (ec) { std::filesystem::remove(tpath, ec); error = "compaction: rename failed"; return false; }
+        if (ns_.persistent() && !meta_write(e.file, e, id)) { error = "compaction: index write failed"; return false; }
+        while (!budget_.reserve(nwritten)) {
+            const size_t victim = lru_locked();
+            if (victim == SIZE_MAX || victim == i) break;
+            drop_locked(victim);
+        }
+        budget_.finish(nwritten, nwritten);
+        for (const auto& dp : old_deltas) std::filesystem::remove(dp, ec);
+        std::fprintf(stderr, "strata serve: conversation cache: compacted a %zu-delta chain into a fresh base "
+                     "(%lld tokens, %.1f MiB)\n",
+                     old_deltas.size(), (long long) expect, (double) nwritten / (1024.0 * 1024.0));
         return true;
     }
 

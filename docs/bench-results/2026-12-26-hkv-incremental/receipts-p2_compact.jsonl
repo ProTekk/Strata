@@ -1,0 +1,22 @@
+{"step": "p2c_start", "t": "21:11:18", "exe": "/home/jacob/strata-hkv/build-fix/strata", "exists": true}
+{"step": "house_stopped", "t": "21:11:37", "rc": 0}
+{"step": "boot", "t": "21:12:04", "tag": "warm", "boot_s": 27.0}
+{"step": "base", "t": "21:12:15", "ok": true, "prompt_n": 65819, "wall_s": 10.34}
+{"step": "base_deltas", "t": "21:12:23", "count": 0}
+{"step": "turn1", "t": "21:12:42", "ok": true, "prompt_n": 131511, "deltas": 1, "compacted_lines": 0}
+{"step": "turn2", "t": "21:13:02", "ok": true, "prompt_n": 197246, "deltas": 2, "compacted_lines": 0}
+{"step": "turn3", "t": "21:13:24", "ok": true, "prompt_n": 262986, "deltas": 3, "compacted_lines": 0}
+{"step": "turn4", "t": "21:13:46", "ok": true, "prompt_n": 328710, "deltas": 4, "compacted_lines": 0}
+{"step": "turn5", "t": "21:14:09", "ok": true, "prompt_n": 394451, "deltas": 5, "compacted_lines": 0}
+{"step": "turn6", "t": "21:14:34", "ok": true, "prompt_n": 460230, "deltas": 6, "compacted_lines": 0}
+{"step": "turn7", "t": "21:14:59", "ok": true, "prompt_n": 525965, "deltas": 7, "compacted_lines": 0}
+{"step": "turn8", "t": "21:15:25", "ok": true, "prompt_n": 591717, "deltas": 5, "compacted_lines": 0}
+{"step": "turn9", "t": "21:15:52", "ok": true, "prompt_n": 657472, "deltas": 4, "compacted_lines": 0}
+{"step": "turn10", "t": "21:16:20", "ok": true, "prompt_n": 723163, "deltas": 3, "compacted_lines": 0}
+{"step": "compacted_observed", "t": "21:16:20", "seen": false, "lines": []}
+{"step": "final_deltas", "t": "21:16:20", "files": ["conv-10.delta-0", "conv-8.delta-0", "conv-9.delta-0"]}
+{"step": "boot", "t": "21:16:49", "tag": "rest", "boot_s": 24.0}
+{"step": "rest_adopted", "t": "21:16:49", "line": ["4", "29126"]}
+{"step": "restore_resume", "t": "21:19:30", "ok": true, "prompt_n": 723183, "reused": 0, "wall_s": 160.44, "vault_ok": true, "river_ok": true, "content": "7391-DELTA and 8820-KESTREL"}
+{"step": "house_restored", "t": "21:20:03", "rc": 0, "tail": "d (--draft-fallback none)\nstrata serve: 1585 MiB of VRAM free with everything loaded\n\nattach:  screen -r strata   (detach Ctrl-A d)   |   stop:  ./house.sh stop"}
+{"step": "p2c_done", "t": "21:20:03", "n": 21}
