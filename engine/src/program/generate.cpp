@@ -791,15 +791,18 @@ bool park_incremental_env() {
     static const bool on = [] { const char* v = ::strata::program::RuntimeConfig::value("STRATA_PARK_INCREMENTAL"); return v != nullptr && v[0] == '1'; }();
     return on;
 }
-// STRATA_STREAMING_RESTORE=1 (opt-in, default off): restore a deep SSD-tier conversation by streaming its K/V to the
-// device layer by layer instead of building a whole host image. Phase 1 (take_serial_streaming) reads the header +
-// running state (small) so the caller can park the outgoing branch; phase 2 (stream_kv_into_device) then streams the
-// base K/V + applies the delta chain on the device. The host peak is ONE K/V layer, not the whole snapshot, so a
-// conversation larger than host RAM resumes instead of being refused (cold re-prefill). Engaged when the whole-image
-// read would not fit; a layer split or any failure falls back to the whole-image path. See docs/bench-results/2026-12-26-hkv-incremental/.
-bool streaming_restore_env() {
-    static const bool on = [] { const char* v = ::strata::program::RuntimeConfig::value("STRATA_STREAMING_RESTORE"); return v != nullptr && v[0] == '1'; }();
-    return on;
+// STRATA_STREAMING_RESTORE: 0/absent = off; 1 = stream the K/V to the device when the whole-image SSD read would not
+// fit (the normal trigger); 2 = force streaming for every SSD restore (testing the path without RAM pressure).
+// Phase 1 (take_serial_streaming) reads the header + running state (small) so the caller can park the outgoing branch;
+// phase 2 (stream_kv_into_device) then streams the base K/V + applies the delta chain on the device. The host peak is
+// ONE K/V layer, not the whole snapshot, so a conversation larger than host RAM resumes instead of being refused
+// (cold re-prefill). A layer split or any failure falls back to the whole-image path. See docs/bench-results/2026-12-26-hkv-incremental/.
+int streaming_restore_mode() {
+    static const int mode = [] {
+        const char* v = ::strata::program::RuntimeConfig::value("STRATA_STREAMING_RESTORE");
+        return v == nullptr ? 0 : (v[0] == '2' ? 2 : (v[0] == '1' ? 1 : 0));
+    }();
+    return mode;
 }
 // STRATA_CKPT_POOL: unset = the engine's default (on in a single-stage serve with a conversation cache: park_pool_plan), 0 = off, any
 // other value = on.  -1 unset, 0 off, 1 on (read once)
@@ -28633,11 +28636,17 @@ int main(int argc, char** argv) {
                         // stream the K/V to the device instead (phase 1 here; phase 2 at the restore). Streaming needs only
                         // one K/V layer of host RAM, so it resumes a conversation the whole-image path had to refuse.
                         bool use_streaming = false;
-                        if (limits_ok && streaming_restore_env()) {
+                        const int stream_mode = streaming_restore_mode();
+                        if (limits_ok && stream_mode > 0) {
                             const auto mem0 = strata::core::sample_host_memory();
                             const uint64_t need0 = strata::core::session_read_peak_bytes(sp_bytes);
-                            use_streaming = !strata::core::conversation_memory_admit(
+                            const bool fits = strata::core::conversation_memory_admit(
                                 mem0 ? std::optional<uint64_t>(mem0->available) : std::nullopt, need0, floor);
+                            use_streaming = stream_mode >= 2 || !fits;
+                            if (use_streaming)
+                                std::fprintf(stderr, "strata serve: conversation cache: STRATA_STREAMING_RESTORE (%s): streaming %lld tokens from the SSD tier instead of a whole-image read (need %llu MiB + a %llu MiB floor; %s available)\n",
+                                             stream_mode >= 2 ? "forced" : "would not fit", (long long) sp_tokens,
+                                             (unsigned long long) (need0 >> 20), (unsigned long long) (floor >> 20), ram_note(mem0));
                         }
                         if (limits_ok && use_streaming) {
                             int64_t bt = 0;
@@ -29391,15 +29400,19 @@ int main(int argc, char** argv) {
                         return false;
                     };
                     const strata::core::QsaState* sdraft = use_mtp && (stages.empty() || mtp_first) ? &active_mtp().kv_state() : nullptr;
-                    if (!strata::core::conversation_session_read_limits(slimits, active_ss(0), g, sdraft,
-                            (uint64_t) o.max_context, (uint64_t) std::max(o.prompt_cache, 1), swhy) ||
-                        !stream_kv_into_device(stream_base_file, stream_deltas, *incoming, active_ss(0), g, *spill_id, slimits, sdraft, err)) {
+                    const auto t2 = Clock::now();
+                    const bool streamed = strata::core::conversation_session_read_limits(slimits, active_ss(0), g, sdraft,
+                            (uint64_t) o.max_context, (uint64_t) std::max(o.prompt_cache, 1), swhy) &&
+                        stream_kv_into_device(stream_base_file, stream_deltas, *incoming, active_ss(0), g, *spill_id, slimits, sdraft, err);
+                    if (!streamed) {
                         std::fprintf(stderr, "strata serve: conversation cache: streaming restore failed (%s); rereading the prompt\n", err.c_str());
                         incoming.reset();
                         stream_restore = false;
                         err.clear();
                         continue;
                     }
+                    std::fprintf(stderr, "strata serve: conversation cache: streamed K/V for %lld tokens to the device in %.1f ms (host peak: one K/V layer)\n",
+                                 (long long) incoming->live.ids.size(), std::chrono::duration<double, std::milli>(Clock::now() - t2).count());
                 }
                 if (!swapped_parked && strata::core::conversation_snapshot_restore(*incoming, active_ss(0), g,
                         use_mtp && (stages.empty() || mtp_first) ? &active_mtp().kv_state() : nullptr, err) !=
