@@ -530,6 +530,15 @@ public:
             std::lock_guard<std::mutex> lk(mu_);
             const size_t j = index_locked(serial);
             if (j == SIZE_MAX) { std::error_code ec; std::filesystem::remove(dp, ec); error = "the entry vanished"; return false; }
+            if (from_tokens != entries_[j].cur_tokens) {
+                // The entry moved past this delta's base (an overlapping park) or ahead of it (a gap): appending would
+                // put an out-of-order record in the chain and every later restore would walk into it. Refuse; the
+                // caller falls back to a whole snapshot, which supersedes and cleans this entry.
+                std::error_code ec; std::filesystem::remove(dp, ec);
+                error = "the entry covers " + std::to_string(entries_[j].cur_tokens) + " tokens but this delta starts at " + std::to_string(from_tokens);
+                std::fprintf(stderr, "strata serve: conversation cache: a delta is stale (%s); writing a whole snapshot instead\n", error.c_str());
+                return false;
+            }
             while (!budget_.reserve(written)) {
                 const size_t victim = lru_locked();
                 if (victim == SIZE_MAX || victim == j) { std::error_code ec; std::filesystem::remove(dp, ec); error = "no room in the SSD tier for the delta"; return false; }
@@ -559,7 +568,9 @@ public:
             // a failure here leaves a valid (longer) chain and is retried on a later park.
             if (e.deltas.size() >= kCompactDeltas) {
                 std::string cerr;
-                (void) compact_locked(j, id, cerr);
+                if (!compact_locked(j, id, cerr))
+                    std::fprintf(stderr, "strata serve: conversation cache: compaction failed (%s); the %zu-delta chain stays and the next park retries\n",
+                                 cerr.empty() ? "no reason given" : cerr.c_str(), e.deltas.size());
             }
         }
         return true;
@@ -712,12 +723,17 @@ public:
         size_t read = 0;
         SessionStatus st;
         bool ok = false;
+        bool chain_broke = false;   // the base read back, but a delta did not
+        bool delta_ram = false;     // a delta failed on RAM specifically: the chain itself is fine, keep it for a retry
+        size_t applied = 0;         // the leading deltas that applied
+        int64_t covered = base_tokens;
         try {
             ok = session_file_read(f.string(), id, image, read, error, limits, &st);
             // incremental: apply the delta chain on top of the base (each delta extends the previous extent)
             if (ok && !deltas.empty()) {
                 int64_t expect_from = base_tokens;
-                for (const auto& dp : deltas) {
+                while (applied < deltas.size()) {
+                    const auto& dp = deltas[applied];
                     int64_t dfrom = 0, dto = 0;
                     SavedConversation dmeta;
                     size_t dbytes = 0;
@@ -726,30 +742,60 @@ public:
                     try { dok = session_delta_read(dp.string(), id, dfrom, dto, dmeta, dbytes, error, limits, &dst); }
                     catch (const std::bad_alloc&) { dst.error = SessionError::memory; error = "not enough RAM to read a delta"; }
                     if (!dok) {
-                        ok = false;
-                        if (dst.error == SessionError::memory && ram_short) *ram_short = true;
+                        chain_broke = true;
+                        if (dst.error == SessionError::memory) delta_ram = true;
                         break;
                     }
                     if (dfrom != expect_from) {
                         error = "delta chain gap: expected from " + std::to_string(expect_from) + ", got " + std::to_string(dfrom);
-                        ok = false;
+                        chain_broke = true;
                         break;
                     }
                     const ModelGeometry g{};
-                    if (!conversation_delta_apply(image, dmeta, dfrom, dto, g, error)) { ok = false; break; }
+                    if (!conversation_delta_apply(image, dmeta, dfrom, dto, g, error)) { chain_broke = true; break; }
+                    ++applied;
                     expect_from = dto;
                 }
+                covered = expect_from;
             }
         } catch (const std::bad_alloc&) {
             st.error = SessionError::memory;
             error = "not enough RAM to read it";
         }
-        const bool short_of_ram = !ok && st.error == SessionError::memory;
+        const bool short_of_ram = (!ok && st.error == SessionError::memory) || delta_ram;
         if (ram_short) *ram_short = short_of_ram;
         if (!keep) {
             std::error_code ec;
             std::filesystem::remove(f, ec);
             for (const auto& dp : deltas) std::filesystem::remove(dp, ec);
+        } else if (chain_broke && !delta_ram) {
+            // The base + the leading deltas read back; the rest of the chain is unusable (a gap, a missing file, a bad
+            // apply). Rather than dropping the whole entry, keep it at the applied extent: the prompt resumes from there
+            // and re-reads only the tail. The broken tail leaves the entry (files removed, bytes accounted back) so the
+            // next park appends from the healed extent. A delta refused for RAM is NOT a broken chain: it stays whole.
+            std::lock_guard<std::mutex> lk(mu_);
+            const size_t i = index_locked(serial);
+            if (i != SIZE_MAX && !entries_[i].peer) {
+                Entry& e = entries_[i];
+                const size_t keep_n = applied < e.deltas.size() ? applied : e.deltas.size();
+                size_t dropped_bytes = 0;
+                std::error_code ec;
+                for (size_t k = keep_n; k < e.deltas.size(); ++k) {
+                    const std::uintmax_t fsz = std::filesystem::file_size(e.deltas[k], ec);
+                    if (!ec) dropped_bytes += (size_t) fsz;
+                    std::filesystem::remove(e.deltas[k], ec);
+                }
+                e.deltas.resize(keep_n);
+                e.bytes = e.bytes > dropped_bytes ? e.bytes - dropped_bytes : 0;
+                budget_.drop(dropped_bytes);
+                e.cur_tokens = covered;
+                (void) meta_write(e.file, e, id);   // a failure leaves a stale meta: the next adopt walks the old chain and truncates again
+                std::fprintf(stderr, "strata serve: conversation cache: the delta chain broke at delta-%zu of %zu (%s); "
+                             "kept the entry at %lld tokens (the last good delta) and dropped %zu broken delta%s; the prompt resumes from there\n",
+                             keep_n, deltas.size(), error.c_str(), (long long) covered, e.deltas.size() - keep_n,
+                             e.deltas.size() - keep_n == 1 ? "" : "s");
+                ok = true;
+            }
         } else if (!ok && !short_of_ram) {
             std::lock_guard<std::mutex> lk(mu_);
             const size_t i = index_locked(serial);
@@ -799,10 +845,15 @@ public:
         size_t read = 0;
         SessionStatus st;
         bool ok = false;
+        bool chain_broke = false;   // the base read back, but a delta did not
+        bool delta_ram = false;     // a delta failed on RAM specifically: the chain itself is fine, keep it for a retry
+        size_t applied = 0;         // the leading deltas that applied
+        int64_t covered = base_tokens;
         try {
             ok = session_file_read_streaming(f.string(), id, limits, nullptr, image, read, error, /*headers_only=*/true, &st);
             int64_t expect_from = base_tokens;
-            for (const auto& dp : delta_files) {
+            while (applied < delta_files.size()) {
+                const auto& dp = delta_files[applied];
                 int64_t dfrom = 0, dto = 0;
                 SavedConversation dmeta;
                 size_t dbytes = 0;
@@ -811,29 +862,60 @@ public:
                 try { dok = session_delta_read(dp.string(), id, dfrom, dto, dmeta, dbytes, error, limits, &dst); }
                 catch (const std::bad_alloc&) { dst.error = SessionError::memory; error = "not enough RAM to read a delta"; }
                 if (!dok) {
-                    ok = false;
-                    if (dst.error == SessionError::memory && ram_short) *ram_short = true;
+                    chain_broke = true;
+                    if (dst.error == SessionError::memory) delta_ram = true;
                     break;
                 }
                 if (dfrom != expect_from) {
                     error = "delta chain gap: expected from " + std::to_string(expect_from) + ", got " + std::to_string(dfrom);
-                    ok = false;
+                    chain_broke = true;
                     break;
                 }
                 image.live = dmeta.live;             // the running state wins; the K/V is applied on the device in phase 2
                 image.checkpoints = dmeta.checkpoints;
+                ++applied;
                 expect_from = dto;
             }
+            covered = expect_from;
         } catch (const std::bad_alloc&) {
             st.error = SessionError::memory;
             error = "not enough RAM to read it";
         }
-        const bool short_of_ram = !ok && st.error == SessionError::memory;
+        const bool short_of_ram = (!ok && st.error == SessionError::memory) || delta_ram;
         if (ram_short) *ram_short = short_of_ram;
         if (!keep) {
             std::error_code ec;
             std::filesystem::remove(f, ec);
             for (const auto& dp : delta_files) std::filesystem::remove(dp, ec);
+        } else if (chain_broke && !delta_ram) {
+            // Phase 1 kept the base + the leading deltas; the rest of the chain is unusable. Trim the entry to the
+            // applied extent (files removed, bytes accounted) and hand phase 2 only the applied deltas, so the K/V
+            // streamed to the device matches the state the prompt resumes from. The next park appends from there.
+            const size_t chain_total = delta_files.size();
+            delta_files.resize(applied < chain_total ? applied : chain_total);
+            std::lock_guard<std::mutex> lk(mu_);
+            const size_t i = index_locked(serial);
+            if (i != SIZE_MAX && !entries_[i].peer) {
+                Entry& e = entries_[i];
+                const size_t keep_n = applied < e.deltas.size() ? applied : e.deltas.size();
+                size_t dropped_bytes = 0;
+                std::error_code ec;
+                for (size_t k = keep_n; k < e.deltas.size(); ++k) {
+                    const std::uintmax_t fsz = std::filesystem::file_size(e.deltas[k], ec);
+                    if (!ec) dropped_bytes += (size_t) fsz;
+                    std::filesystem::remove(e.deltas[k], ec);
+                }
+                e.deltas.resize(keep_n);
+                e.bytes = e.bytes > dropped_bytes ? e.bytes - dropped_bytes : 0;
+                budget_.drop(dropped_bytes);
+                e.cur_tokens = covered;
+                (void) meta_write(e.file, e, id);   // a failure leaves a stale meta: the next adopt walks the old chain and truncates again
+                std::fprintf(stderr, "strata serve: conversation cache: the delta chain broke at delta-%zu of %zu (%s); "
+                             "kept the entry at %lld tokens (the last good delta) and dropped %zu broken delta%s; the prompt resumes from there\n",
+                             keep_n, chain_total, error.c_str(), (long long) covered, e.deltas.size() - keep_n,
+                             e.deltas.size() - keep_n == 1 ? "" : "s");
+                ok = true;
+            }
         } else if (!ok && !short_of_ram) {
             std::lock_guard<std::mutex> lk(mu_);
             const size_t i = index_locked(serial);
