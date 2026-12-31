@@ -29400,19 +29400,34 @@ int main(int argc, char** argv) {
                     };
                     const strata::core::QsaState* sdraft = use_mtp && (stages.empty() || mtp_first) ? &active_mtp().kv_state() : nullptr;
                     const auto t2 = Clock::now();
-                    const bool streamed = strata::core::conversation_session_read_limits(slimits, active_ss(0), g, sdraft,
+                    bool streamed = strata::core::conversation_session_read_limits(slimits, active_ss(0), g, sdraft,
                             (uint64_t) o.max_context, (uint64_t) std::max(o.prompt_cache, 1), swhy) &&
                         stream_kv_into_device(stream_base_file, stream_deltas, *incoming, active_ss(0), g, *spill_id, slimits, sdraft, err);
+                    if (streamed && ::strata::program::RuntimeConfig::value("STRATA_TEST_STREAM_FAIL") != nullptr) {
+                        streamed = false;   // test hook: fail the streaming restore AFTER the real phase-1+2 work, as the 12/31 eviction race does
+                        err = "test hook STRATA_TEST_STREAM_FAIL: the session file vanished mid-restore, as an eviction race does";
+                    }
                     if (!streamed) {
                         std::fprintf(stderr, "strata serve: conversation cache: streaming restore failed (%s); rereading the prompt\n", err.c_str());
                         incoming.reset();
                         stream_restore = false;
                         err.clear();
-                        continue;
+                        // Fall through INSIDE this iteration (not `continue`): the BGEN line is consumed, so nothing
+                        // at the top of the loop would re-drive this request - the old `continue` orphaned it and the
+                        // serve hung until a restart (the 12/31 wedge; the sibling OOM paths print ERR, which ends the
+                        // request in server.py, this one printed nothing). incoming is header-only now (no K/V), so
+                        // the restore steps below are skipped by the `if (incoming)` guard, and the resume==0 path
+                        // after them zeroes the session and reads the whole prompt again - the same state a fresh
+                        // prompt takes. A failed streaming restore costs a cold re-prefill, never a hang.
+                        if (::strata::program::RuntimeConfig::value("STRATA_TEST_ORPHAN_CONTINUE") != nullptr)
+                            continue;   // the pre-fix behavior behind a flag, for the repro's control arm
                     }
-                    std::fprintf(stderr, "strata serve: conversation cache: streamed K/V for %lld tokens to the device in %.1f ms (host peak: one K/V layer)\n",
-                                 (long long) incoming->live.ids.size(), std::chrono::duration<double, std::milli>(Clock::now() - t2).count());
+                    if (streamed) {   // (the old `continue` above made this unreachable on failure; falling through must not print it either)
+                        std::fprintf(stderr, "strata serve: conversation cache: streamed K/V for %lld tokens to the device in %.1f ms (host peak: one K/V layer)\n",
+                                     (long long) incoming->live.ids.size(), std::chrono::duration<double, std::milli>(Clock::now() - t2).count());
+                    }
                 }
+                if (incoming) {   // (a failed streaming restore emptied it: skip the restore steps, the prompt is read again below)
                 if (!swapped_parked && strata::core::conversation_snapshot_restore(*incoming, active_ss(0), g,
                         use_mtp && (stages.empty() || mtp_first) ? &active_mtp().kv_state() : nullptr, err) !=
                     strata::core::ConversationRestore::restored) {
@@ -29501,6 +29516,7 @@ int main(int argc, char** argv) {
                              (long long) resume, from_live ? "live" : "checkpoint",
                              std::chrono::duration<double, std::milli>(Clock::now() - t0).count(),
                              conversations.size(), conversations.bytes());
+                }   // (if (incoming): the restore steps a failed streaming restore must skip)
             }
 #ifdef STRATA_WITH_LOOP
             if (want_cvec != cvec_cached || want_loop_key != loop_key_cached) {
